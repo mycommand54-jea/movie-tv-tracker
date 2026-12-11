@@ -1,0 +1,6 @@
+{
+  "name": "ReelTrack — US Movie Tracker",
+  "description": "A responsive dark-mode TMDB movie tracker strictly locked to United States releases, MPA ratings, and US streaming availability.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
