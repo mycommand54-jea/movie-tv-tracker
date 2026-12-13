@@ -21,12 +21,198 @@ export interface SpecialDayBadge {
 }
 
 export const DEFAULT_BEARS_GAMES: BearsGame[] = [
+  // Preseason (2026)
+  {
+    id: 'bears-2026-08-15',
+    date: '2026-08-15',
+    opponent: 'Browns',
+    location: 'home',
+    kickoffTime: '12:00 PM',
+    score: 'W 34-10',
+    status: 'final',
+    seasonType: 'pre',
+    source: 'fallback',
+    createdAt: '2026-08-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-08-22',
+    date: '2026-08-22',
+    opponent: 'Bengals',
+    location: 'away',
+    kickoffTime: '6:00 PM',
+    score: 'L 9-27',
+    status: 'final',
+    seasonType: 'pre',
+    source: 'fallback',
+    createdAt: '2026-08-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-08-29',
+    date: '2026-08-29',
+    opponent: 'Titans',
+    location: 'away',
+    kickoffTime: '5:00 PM',
+    score: 'W 24-15',
+    status: 'final',
+    seasonType: 'pre',
+    source: 'fallback',
+    createdAt: '2026-08-01T00:00:00.000Z',
+  },
+  // Regular Season — Completed (10–2)
+  {
+    id: 'bears-2026-09-13',
+    date: '2026-09-13',
+    opponent: 'Panthers',
+    location: 'away',
+    kickoffTime: '12:00 PM',
+    score: 'W 59-37',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-09-20',
+    date: '2026-09-20',
+    opponent: 'Vikings',
+    location: 'home',
+    kickoffTime: '12:00 PM',
+    score: 'L 3-9',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-09-28',
+    date: '2026-09-28',
+    opponent: 'Eagles',
+    location: 'home',
+    kickoffTime: '7:15 PM',
+    score: 'W 27-7',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-10-04',
+    date: '2026-10-04',
+    opponent: 'Jets',
+    location: 'home',
+    kickoffTime: '12:00 PM',
+    score: 'W 23-12',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-10-11',
+    date: '2026-10-11',
+    opponent: 'Packers',
+    location: 'away',
+    kickoffTime: '3:25 PM',
+    score: 'L 7-31',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-10-18',
+    date: '2026-10-18',
+    opponent: 'Falcons',
+    location: 'away',
+    kickoffTime: '12:00 PM',
+    score: 'W 31-23',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-10-22',
+    date: '2026-10-22',
+    opponent: 'Patriots',
+    location: 'home',
+    kickoffTime: '7:15 PM',
+    score: 'W 30-24',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-11-02',
+    date: '2026-11-02',
+    opponent: 'Seahawks',
+    location: 'away',
+    kickoffTime: '7:15 PM',
+    score: 'W 34-17',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-11-08',
+    date: '2026-11-08',
+    opponent: 'Buccaneers',
+    location: 'home',
+    kickoffTime: '12:00 PM',
+    score: 'W 27-24',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-11-22',
+    date: '2026-11-22',
+    opponent: 'Saints',
+    location: 'home',
+    kickoffTime: '12:00 PM',
+    score: 'W 21-13',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-11-26',
+    date: '2026-11-26',
+    opponent: 'Lions',
+    location: 'away',
+    kickoffTime: '11:30 AM',
+    score: 'W 39-35',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  {
+    id: 'bears-2026-12-06',
+    date: '2026-12-06',
+    opponent: 'Jaguars',
+    location: 'home',
+    kickoffTime: '12:00 PM',
+    score: 'W 27-9',
+    status: 'final',
+    seasonType: 'reg',
+    source: 'fallback',
+    createdAt: '2026-09-01T00:00:00.000Z',
+  },
+  // Regular Season — Upcoming
   {
     id: 'bears-2026-12-13',
     date: '2026-12-13',
     opponent: 'Dolphins',
     location: 'away',
     kickoffTime: '12:00 PM',
+    status: 'upcoming',
+    seasonType: 'reg',
+    source: 'fallback',
     createdAt: '2026-12-01T00:00:00.000Z',
   },
   {
@@ -35,6 +221,9 @@ export const DEFAULT_BEARS_GAMES: BearsGame[] = [
     opponent: 'Bills',
     location: 'away',
     kickoffTime: '7:20 PM',
+    status: 'upcoming',
+    seasonType: 'reg',
+    source: 'fallback',
     createdAt: '2026-12-01T00:00:00.000Z',
   },
   {
@@ -43,6 +232,9 @@ export const DEFAULT_BEARS_GAMES: BearsGame[] = [
     opponent: 'Packers',
     location: 'home',
     kickoffTime: '12:00 PM',
+    status: 'upcoming',
+    seasonType: 'reg',
+    source: 'fallback',
     createdAt: '2026-12-01T00:00:00.000Z',
   },
   {
@@ -51,6 +243,9 @@ export const DEFAULT_BEARS_GAMES: BearsGame[] = [
     opponent: 'Lions',
     location: 'home',
     kickoffTime: '3:25 PM',
+    status: 'upcoming',
+    seasonType: 'reg',
+    source: 'fallback',
     createdAt: '2026-12-01T00:00:00.000Z',
   },
   {
@@ -58,7 +253,10 @@ export const DEFAULT_BEARS_GAMES: BearsGame[] = [
     date: '2027-01-10',
     opponent: 'Vikings',
     location: 'away',
-    kickoffTime: 'TBD',
+    kickoffTime: '12:00 PM',
+    status: 'upcoming',
+    seasonType: 'reg',
+    source: 'fallback',
     createdAt: '2026-12-01T00:00:00.000Z',
   },
 ];
@@ -67,10 +265,90 @@ export function createDefaultBearsGames(): BearsGame[] {
   return DEFAULT_BEARS_GAMES.map((g) => ({ ...g }));
 }
 
-export function formatBearsGameLabel(game: BearsGame): string {
+export function formatBearsMatchupLine(game: BearsGame): string {
   const sep = game.location === 'home' ? 'vs.' : '@';
-  const time = game.kickoffTime.trim() || 'TBD';
-  return `Bears ${sep} ${game.opponent} · ${time}`;
+  return `Bears ${sep} ${game.opponent}`;
+}
+
+export type BearsSublineTone = 'win' | 'loss' | 'tie' | 'live' | 'upcoming';
+
+export function getBearsBadgeSubline(game: BearsGame): {
+  text: string;
+  tone: BearsSublineTone;
+} {
+  const rawScore = (game.score ?? '').trim();
+  if (rawScore) {
+    const upper = rawScore.toUpperCase();
+    if (game.status === 'live' || upper.startsWith('LIVE')) {
+      return {
+        text: upper.startsWith('LIVE') ? rawScore : `LIVE ${rawScore}`,
+        tone: 'live',
+      };
+    }
+    if (upper.startsWith('W ') || upper === 'W') {
+      return { text: rawScore, tone: 'win' };
+    }
+    if (upper.startsWith('L ') || upper === 'L') {
+      return { text: rawScore, tone: 'loss' };
+    }
+    if (upper.startsWith('T ') || upper === 'T') {
+      return { text: rawScore, tone: 'tie' };
+    }
+    return { text: rawScore, tone: 'win' };
+  }
+
+  return {
+    text: game.kickoffTime.trim() || 'TBD',
+    tone: 'upcoming',
+  };
+}
+
+export function getBearsSublineColorClass(tone: BearsSublineTone): string {
+  switch (tone) {
+    case 'win':
+      return 'text-emerald-300 font-bold';
+    case 'loss':
+      return 'text-rose-300 font-bold';
+    case 'live':
+      return 'text-amber-300 font-bold animate-pulse';
+    case 'tie':
+      return 'text-slate-200 font-bold';
+    case 'upcoming':
+    default:
+      return 'text-[#FF8C42] font-bold';
+  }
+}
+
+export function formatBearsGameLabel(game: BearsGame): string {
+  const matchup = formatBearsMatchupLine(game);
+  const subline = getBearsBadgeSubline(game).text;
+  return `${matchup} · ${subline}`;
+}
+
+export const BEARS_GAME_DURATION_MINUTES = 180; // 3 hours per completed Bears game
+
+export function isBearsGameCompleted(
+  game: BearsGame,
+  todayDateKey: string = getTodayDateKey()
+): boolean {
+  if (game.deleted) return false;
+  if (game.status === 'final') return true;
+  const trimmedScore = (game.score ?? '').trim();
+  if (/^(W|L|T)\b/i.test(trimmedScore)) return true;
+  if (game.date && /^\d{4}-\d{2}-\d{2}$/.test(game.date) && game.date < todayDateKey) {
+    return true;
+  }
+  return false;
+}
+
+export function isBearsGameCountedAsWatched(
+  game: BearsGame,
+  todayDateKey: string = getTodayDateKey()
+): boolean {
+  if (game.deleted) return false;
+  if (game.watched === false) return false;
+  if (game.watched === true) return true;
+  return isBearsGameCompleted(game, todayDateKey);
 }
 
 export function getBearsGamesForDate(
@@ -265,6 +543,139 @@ export function getUSHolidaysMapForYear(
   return map;
 }
 
+export interface DefaultCalendarBirthdaySeed {
+  id: string;
+  name: string;
+  month: number;
+  day: number;
+  startYear: number;
+}
+
+export const DEFAULT_CALENDAR_BIRTHDAYS: ReadonlyArray<DefaultCalendarBirthdaySeed> =
+  [
+    {
+      id: 'default-bday-jose-05-07',
+      name: "Jose's Birthday",
+      month: 5,
+      day: 7,
+      startYear: 2002,
+    },
+    {
+      id: 'default-bday-emmanuel-07-13',
+      name: "Emmanuel's Birthday",
+      month: 7,
+      day: 13,
+      startYear: 2009,
+    },
+    {
+      id: 'default-memorial-emmanuel-10-12',
+      name: 'Emmanuel Passed Away',
+      month: 10,
+      day: 12,
+      startYear: 2009,
+    },
+    {
+      id: 'default-bday-angel-10-27',
+      name: "Angel's Birthday",
+      month: 10,
+      day: 27,
+      startYear: 2014,
+    },
+  ];
+
+export function formatOrdinalNumber(value: number): string {
+  const abs = Math.abs(Math.trunc(value));
+  const mod100 = abs % 100;
+  if (mod100 >= 11 && mod100 <= 13) {
+    return `${value}th`;
+  }
+  switch (abs % 10) {
+    case 1:
+      return `${value}st`;
+    case 2:
+      return `${value}nd`;
+    case 3:
+      return `${value}rd`;
+    default:
+      return `${value}th`;
+  }
+}
+
+export function normalizeBirthdayMatchKey(
+  name: string,
+  month: number,
+  day: number
+): string {
+  const normalized = name
+    .toLowerCase()
+    .replace(/\b\d+(?:st|nd|rd|th)\s+(birthday|anniversary)\b/g, '$1')
+    .replace(/\bpassed\s+away(?:\s+\d+\s+years?\s+ago)?\b/g, 'passed away')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${month}-${day}|${normalized}`;
+}
+
+/**
+ * Formats a recurring birthday or memorial entry for a specific calendar year
+ * using its optional `startYear`:
+ * - "... Birthday" -> "... {ordinalAge} Birthday" (e.g., "Jose's 24th Birthday")
+ * - "... Passed Away" -> "... Passed away {yearsAgo} Years ago"
+ * - "... Anniversary" -> "... {ordinalYears} Anniversary"
+ * - Other events with a startYear -> "{name} ({years} years)"
+ */
+export function formatBirthdayLabelForYear(
+  birthday: Pick<CalendarBirthday, 'name' | 'startYear'>,
+  year: number
+): string {
+  const trimmedName = birthday.name.trim();
+  if (
+    typeof birthday.startYear !== 'number' ||
+    !Number.isFinite(birthday.startYear)
+  ) {
+    return trimmedName;
+  }
+
+  const diff = year - Math.trunc(birthday.startYear);
+  if (diff <= 0) {
+    return trimmedName;
+  }
+
+  // Birthday pattern (e.g., "Jose's Birthday" -> "Jose's 24th Birthday")
+  if (/\bbirthday\b/i.test(trimmedName)) {
+    const ordinal = formatOrdinalNumber(diff);
+    if (/\b\d+(?:st|nd|rd|th)\s+birthday\b/i.test(trimmedName)) {
+      return trimmedName.replace(
+        /\b\d+(?:st|nd|rd|th)\s+(birthday)\b/i,
+        `${ordinal} $1`
+      );
+    }
+    return trimmedName.replace(/\b(birthday)\b/i, `${ordinal} $1`);
+  }
+
+  // "Passed away" memorial pattern (e.g., "Emmanuel Passed Away" -> "Emmanuel Passed away 17 Years ago")
+  if (/\bpassed\s+away\b/i.test(trimmedName)) {
+    const unit = diff === 1 ? 'Year' : 'Years';
+    return trimmedName.replace(
+      /\bpassed\s+away(?:\s+\d+\s+years?\s+ago)?\b/i,
+      `Passed away ${diff} ${unit} ago`
+    );
+  }
+
+  // Anniversary pattern (e.g., "Wedding Anniversary" -> "Wedding 10th Anniversary")
+  if (/\banniversary\b/i.test(trimmedName)) {
+    const ordinal = formatOrdinalNumber(diff);
+    if (/\b\d+(?:st|nd|rd|th)\s+anniversary\b/i.test(trimmedName)) {
+      return trimmedName.replace(
+        /\b\d+(?:st|nd|rd|th)\s+(anniversary)\b/i,
+        `${ordinal} $1`
+      );
+    }
+    return trimmedName.replace(/\b(anniversary)\b/i, `${ordinal} $1`);
+  }
+
+  return `${trimmedName} (${diff} ${diff === 1 ? 'year' : 'years'})`;
+}
+
 export function getSpecialBadgesForDate(
   dateKey: string,
   birthdays: CalendarBirthday[]
@@ -272,13 +683,14 @@ export function getSpecialBadgesForDate(
   const { year, month, day, date } = parseDateKey(dateKey);
   const badges: SpecialDayBadge[] = [];
 
-  // 1. Custom Recurring Annual Birthdays
+  // 1. Custom Recurring Annual Birthdays & Memorial Events
   for (const b of birthdays) {
     if (b.month === month && b.day === day) {
+      const displayLabel = formatBirthdayLabelForYear(b, year);
       badges.push({
         kind: 'birthday',
-        label: b.name,
-        shortLabel: b.name,
+        label: displayLabel,
+        shortLabel: displayLabel,
         birthdayId: b.id,
       });
     }
@@ -295,21 +707,45 @@ export function getSpecialBadgesForDate(
     });
   }
 
-  // 3. 15th of Every Month
+  const joseAnchorUTC = Date.UTC(2016, 6, 15);
+  const cellDateUTC = Date.UTC(year, month - 1, day);
+  const msPerWeek = 7 * 24 * 60 * 60 * 1000;
+
+  // 3. 15th of Every Month (July 15 displays yearly count after 2016; all other 15ths show monthly count)
   if (day === 15) {
-    badges.push({
-      kind: 'fifteenth',
-      label: '15th Marathon (3 Movies)',
-      shortLabel: '15th Marathon',
-    });
+    if (month === 7 && year > 2016) {
+      const yearsGone = year - 2016;
+      const label = `Jose's gone ${yearsGone} ${yearsGone === 1 ? 'year' : 'years'}`;
+      badges.push({
+        kind: 'fifteenth',
+        label,
+        shortLabel: label,
+      });
+    } else if (cellDateUTC >= joseAnchorUTC) {
+      const months = (year - 2016) * 12 + (month - 7);
+      const label = `Jose's gone ${months} ${months === 1 ? 'month' : 'months'}`;
+      badges.push({
+        kind: 'fifteenth',
+        label,
+        shortLabel: label,
+      });
+    } else {
+      badges.push({
+        kind: 'fifteenth',
+        label: '15th Marathon (3 Movies)',
+        shortLabel: '15th Marathon',
+      });
+    }
   }
 
-  // 4. Every Friday (suppressed if this Friday already has a Birthday, US Holiday, or 15th Marathon)
-  if (date.getDay() === 5 && badges.length === 0) {
+  // 4. Every Friday on or after July 15, 2016 (always stacks alongside Birthdays, US Holidays, or 15th badges)
+  if (date.getDay() === 5 && cellDateUTC >= joseAnchorUTC) {
+    const weeks = Math.floor((cellDateUTC - joseAnchorUTC) / msPerWeek);
+    const label = `Jose's gone ${weeks} ${weeks === 1 ? 'week' : 'weeks'}`;
     badges.push({
       kind: 'friday',
-      label: 'Friday Night (3 Movies)',
-      shortLabel: 'Friday Night',
+      label,
+      shortLabel: label,
     });
   }
 
@@ -352,6 +788,78 @@ export function buildMonthCalendarGrid(
   }
 
   return cells;
+}
+
+export function shiftDateKeyByDays(dateKey: string, deltaDays: number): string {
+  const { year, month, day } = parseDateKey(dateKey);
+  const shifted = new Date(year, month - 1, day + deltaDays, 12, 0, 0);
+  return formatDateKey(
+    shifted.getFullYear(),
+    shifted.getMonth() + 1,
+    shifted.getDate()
+  );
+}
+
+/**
+ * Builds the 7-day Sunday–Saturday calendar week containing `anchorDateKey`.
+ */
+export function buildWeekCalendarGrid(
+  anchorDateKey: string,
+  birthdays: CalendarBirthday[],
+  bearsGames: BearsGame[] = []
+): CalendarDayCell[] {
+  const todayKey = getTodayDateKey();
+  const { year, month, day, date } = parseDateKey(anchorDateKey);
+  const startOfWeekOffset = -date.getDay(); // Back to Sunday (0)
+  const cells: CalendarDayCell[] = [];
+
+  for (let i = 0; i < 7; i++) {
+    const cellDate = new Date(
+      year,
+      month - 1,
+      day + startOfWeekOffset + i,
+      12,
+      0,
+      0
+    );
+    const cYear = cellDate.getFullYear();
+    const cMonth = cellDate.getMonth() + 1;
+    const cDay = cellDate.getDate();
+    const dateKey = formatDateKey(cYear, cMonth, cDay);
+
+    cells.push({
+      dateKey,
+      year: cYear,
+      month: cMonth,
+      day: cDay,
+      dayOfWeek: cellDate.getDay(),
+      isCurrentMonth: true,
+      isToday: dateKey === todayKey,
+      badges: getSpecialBadgesForDate(dateKey, birthdays),
+      bearsGames: getBearsGamesForDate(dateKey, bearsGames),
+    });
+  }
+
+  return cells;
+}
+
+/**
+ * Formats a 7-day week range label, e.g. "Dec 6 – Dec 12, 2026" or "Dec 27, 2026 – Jan 2, 2027".
+ */
+export function formatWeekRangeLabel(weekCells: CalendarDayCell[]): string {
+  if (weekCells.length === 0) return '';
+  const first = weekCells[0];
+  const last = weekCells[weekCells.length - 1];
+  const firstMonth = MONTH_NAMES[first.month - 1].slice(0, 3);
+  const lastMonth = MONTH_NAMES[last.month - 1].slice(0, 3);
+
+  if (first.year !== last.year) {
+    return `${firstMonth} ${first.day}, ${first.year} – ${lastMonth} ${last.day}, ${last.year}`;
+  }
+  if (first.month !== last.month) {
+    return `${firstMonth} ${first.day} – ${lastMonth} ${last.day}, ${last.year}`;
+  }
+  return `${firstMonth} ${first.day} – ${last.day}, ${last.year}`;
 }
 
 export interface UpcomingAgendaDay {
@@ -474,7 +982,7 @@ export function getRecommendedFolderIdForDate(
   if (fifteenthBadge) {
     return {
       folderId: '15th',
-      reason: '15th Marathon · 15th folder',
+      reason: `${fifteenthBadge.shortLabel} · 15th folder`,
     };
   }
   const birthdayBadge = badges.find((b) => b.kind === 'birthday');
@@ -488,7 +996,7 @@ export function getRecommendedFolderIdForDate(
   if (fridayBadge) {
     return {
       folderId: 'want',
-      reason: 'Friday Night · Want & New folders',
+      reason: `${fridayBadge.shortLabel} · Want & New folders`,
     };
   }
   return {
@@ -646,6 +1154,22 @@ export function resolveSlotRuntime(
   return 0;
 }
 
+export const DEFAULT_TV_EPISODE_RUNTIME_MINUTES = 45;
+
+/**
+ * Resolves a TV episode slot's runtime in minutes (uses stored runtime or 45m default).
+ */
+export function resolveShowSlotRuntime(slot: ScheduledShowSlot): number {
+  if (
+    typeof slot.runtime === 'number' &&
+    Number.isFinite(slot.runtime) &&
+    slot.runtime > 0
+  ) {
+    return Math.round(slot.runtime);
+  }
+  return DEFAULT_TV_EPISODE_RUNTIME_MINUTES;
+}
+
 /**
  * Sums total runtime (in minutes) across all movies scheduled on a calendar day.
  */
@@ -659,6 +1183,74 @@ export function calculateDayTotalRuntime(
   );
 }
 
+export interface DayWatchTimeSummary {
+  watchedMinutes: number;
+  plannedMinutes: number;
+  watchedMovieMinutes: number;
+  watchedShowMinutes: number;
+  watchedFootballMinutes: number;
+}
+
+/**
+ * Calculates a calendar day's total watched minutes (strictly watched === true movies,
+ * watched === true TV episodes at stored runtime or 45m default, and completed/watched
+ * Chicago Bears games at 180m each) alongside total planned runtime across scheduled items.
+ */
+export function calculateDayWatchedAndPlannedRuntime(params: {
+  movieSlots: Array<ScheduledMovieSlot | null>;
+  showSlots: Array<ScheduledShowSlot | null>;
+  bearsGames: BearsGame[];
+  folderRuntimeByKey?: Map<string, number>;
+  todayDateKey?: string;
+}): DayWatchTimeSummary {
+  const {
+    movieSlots,
+    showSlots,
+    bearsGames,
+    folderRuntimeByKey,
+    todayDateKey = getTodayDateKey(),
+  } = params;
+
+  let watchedMovieMinutes = 0;
+  let watchedShowMinutes = 0;
+  let watchedFootballMinutes = 0;
+  let plannedMinutes = 0;
+
+  for (const movieSlot of movieSlots) {
+    if (!movieSlot) continue;
+    const mins = resolveSlotRuntime(movieSlot, folderRuntimeByKey);
+    plannedMinutes += mins;
+    if (movieSlot.watched === true) {
+      watchedMovieMinutes += mins;
+    }
+  }
+
+  for (const showSlot of showSlots) {
+    if (!showSlot) continue;
+    const mins = resolveShowSlotRuntime(showSlot);
+    plannedMinutes += mins;
+    if (showSlot.watched === true) {
+      watchedShowMinutes += mins;
+    }
+  }
+
+  for (const game of bearsGames) {
+    if (!game) continue;
+    if (isBearsGameCountedAsWatched(game, todayDateKey)) {
+      watchedFootballMinutes += BEARS_GAME_DURATION_MINUTES;
+    }
+  }
+
+  return {
+    watchedMinutes:
+      watchedMovieMinutes + watchedShowMinutes + watchedFootballMinutes,
+    plannedMinutes,
+    watchedMovieMinutes,
+    watchedShowMinutes,
+    watchedFootballMinutes,
+  };
+}
+
 /**
  * Formats a day's combined marathon runtime in minutes as `Xh Ym` (or `Ym` under 1 hour).
  * Examples: 342 -> "5h 42m", 120 -> "2h 0m", 55 -> "55m". Returns null when 0.
@@ -670,6 +1262,40 @@ export function formatTotalMarathonRuntime(totalMinutes: number): string | null 
   const mins = rounded % 60;
   if (hours === 0) return `${mins}m`;
   return `${hours}h ${mins}m`;
+}
+
+/**
+ * Adds `totalMinutes` to a 24-hour `HH:MM` start time (e.g. `"18:00"`) and formats
+ * the resulting clock time as 12-hour US time (e.g. `"11:42 PM"`).
+ */
+export function estimateMarathonEndTime(
+  startTimeHHMM: string,
+  totalMinutes: number
+): string | null {
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return null;
+  const match = startTimeHHMM.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const startHours = Number(match[1]);
+  const startMins = Number(match[2]);
+  if (
+    !Number.isFinite(startHours) ||
+    !Number.isFinite(startMins) ||
+    startHours < 0 ||
+    startHours > 23 ||
+    startMins < 0 ||
+    startMins > 59
+  ) {
+    return null;
+  }
+
+  const totalEndMins = startHours * 60 + startMins + Math.round(totalMinutes);
+  const dayMins = 24 * 60;
+  const normalized = ((totalEndMins % dayMins) + dayMins) % dayMins;
+  const endHour24 = Math.floor(normalized / 60);
+  const endMin = normalized % 60;
+  const period = endHour24 >= 12 ? 'PM' : 'AM';
+  const endHour12 = endHour24 % 12 === 0 ? 12 : endHour24 % 12;
+  return `${endHour12}:${String(endMin).padStart(2, '0')} ${period}`;
 }
 
 const WEEKDAY_NAMES = [
@@ -861,4 +1487,50 @@ export function resolveDayShows(
     };
   });
 }
+
+export type UnifiedCalendarSlot =
+  | { kind: 'movie'; slotIdx: number; slot: ScheduledMovieSlot }
+  | { kind: 'show'; slotIdx: number; slot: ScheduledShowSlot };
+
+/**
+ * Resolves a calendar date's 3 unified lineup slots (indices 0, 1, 2), supporting
+ * any combination of movies and TV show episodes on the same day while preserving
+ * exact slot indices for editing, marking watched, and drag-and-drop moves.
+ */
+export function resolveUnifiedDaySlots(
+  plan: ScheduledDayPlan | null,
+  allActiveShows: TvmazeShow[]
+): Array<UnifiedCalendarSlot | null> {
+  const resolvedShows = resolveDayShows(plan, allActiveShows);
+  const result: Array<UnifiedCalendarSlot | null> = [null, null, null];
+  const overflowShows: Array<{ slotIdx: number; slot: ScheduledShowSlot }> = [];
+
+  for (let idx = 0; idx < 3; idx++) {
+    const movieSlot = plan?.slots[idx] ?? null;
+    const showSlot = resolvedShows[idx] ?? null;
+
+    if (movieSlot) {
+      result[idx] = { kind: 'movie', slotIdx: idx, slot: movieSlot };
+      if (showSlot) {
+        overflowShows.push({ slotIdx: idx, slot: showSlot });
+      }
+    } else if (showSlot) {
+      result[idx] = { kind: 'show', slotIdx: idx, slot: showSlot };
+    }
+  }
+
+  for (const extra of overflowShows) {
+    const openIdx = result.findIndex((entry) => entry === null);
+    if (openIdx !== -1) {
+      result[openIdx] = {
+        kind: 'show',
+        slotIdx: extra.slotIdx,
+        slot: extra.slot,
+      };
+    }
+  }
+
+  return result;
+}
+
 

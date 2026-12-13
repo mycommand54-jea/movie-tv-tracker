@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   Loader2,
   RotateCcw,
 } from 'lucide-react';
+import { CalendarStatsView } from './components/CalendarStatsView';
 import { CalendarView } from './components/CalendarView';
 import { FilterToolbar } from './components/FilterToolbar';
 import { FolderPickerModal } from './components/FolderPickerModal';
@@ -70,6 +71,7 @@ export default function App() {
     totalSyncRowCount,
     webAppUrl,
     syncStatus,
+    hasCompletedInitialPull: hasCompletedInitialSheetPull,
     lastSyncedAt,
     syncError,
     createFolder,
@@ -106,14 +108,17 @@ export default function App() {
     updateCalendarShowEpisode,
     toggleCalendarShowWatched,
     clearCalendarShowSlot,
-    switchCalendarDayToMovies,
-    switchCalendarDayToShows,
+    moveCalendarItem,
     autoFillCalendarDay,
+    backfillMajorCrimesHistory,
     markCalendarSlotWatched,
     addBirthday,
+    updateBirthday,
+    seedDefaultBirthdays,
     deleteBirthday,
     addBearsGame,
     updateBearsGame,
+    toggleBearsGameWatched,
     deleteBearsGame,
     dismissMovie,
     undismissMovie,
@@ -132,15 +137,34 @@ export default function App() {
   const {
     shows: kellysShows,
     allActiveShows,
+    availableFolders: tvmazeFolders,
+    availableViewers: tvmazeViewers,
     tvmazeWebAppUrl,
     syncStatus: tvmazeSyncStatus,
+    hasCompletedInitialPull: hasCompletedInitialTvmazePull,
     lastSyncedAt: kellysLastSyncedAt,
     syncError: kellysSyncError,
     refreshKellysShows,
+    forcePushKellysShows,
     updateTvmazeWebAppUrl,
     resetTvmazeWebAppUrl,
     importTvmazeJson,
     updateShowProgress,
+    markShowWatchedFromCalendar,
+    markShowCaughtUpAtEpisode,
+    incrementShowEpisode,
+    toggleShowWatchStatus,
+    togglePinShow,
+    moveShowToTop,
+    moveShowStep,
+    updateShowViewers,
+    updateShowFolder,
+    deleteShows,
+    restoreDeletedShows,
+    bulkSetWatchStatus,
+    bulkSetPinned,
+    bulkChangeFolder,
+    hydrateShowEpisodeMeta,
   } = useKellysShows();
 
   const {
@@ -156,6 +180,19 @@ export default function App() {
   );
 
   const [activeFolderId, setActiveFolderId] = useState<string>('want');
+  const [calendarViewPeriod, setCalendarViewPeriod] = useState<{
+    year: number;
+    month: number;
+  }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  });
+  const handleChangeCalendarMonthYear = useCallback(
+    (year: number, month: number) => {
+      setCalendarViewPeriod({ year, month });
+    },
+    []
+  );
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [showAlreadySaved, setShowAlreadySaved] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
@@ -196,6 +233,7 @@ export default function App() {
     collections,
     isLoading,
     isLoadingMore,
+    isRefreshing,
     error,
     loadMoreError,
     activeFilterCount,
@@ -204,6 +242,7 @@ export default function App() {
     setSortField,
     setBatchSize,
     toggleSortDirection,
+    toggleJustAddedStreaming,
     handleSelectSection,
     handleSelectBrowseTab,
     handleSelectHolidayCategory,
@@ -212,6 +251,7 @@ export default function App() {
     clearSearch,
     loadMore,
     retry,
+    refreshCatalog,
     replaceCollection,
   } = useMovies({
     savedMovieIds,
@@ -263,11 +303,29 @@ export default function App() {
 
   const handleResetHome = useCallback(() => {
     handleSelectSection('discover');
-    handleSelectBrowseTab('popular');
+    handleSelectBrowseTab('newest');
     resetFilters();
     clearSearch();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [handleSelectSection, handleSelectBrowseTab, resetFilters, clearSearch]);
+
+  const handleRefreshCatalog = useCallback(async () => {
+    await refreshCatalog();
+    if (activeSection === 'series') {
+      showToast({
+        message:
+          'Refreshed Movie Series — scanned Now Playing & Upcoming for newly announced 3+ movie franchises',
+      });
+    } else if (filters.justAddedStreaming) {
+      showToast({
+        message: 'Refreshed Just Added to Streaming (Last 30 Days) from TMDB',
+      });
+    } else {
+      showToast({
+        message: 'Cleared discovery cache & fetched fresh US movies from TMDB',
+      });
+    }
+  }, [refreshCatalog, activeSection, filters.justAddedStreaming, showToast]);
 
   const handleQuickMoveDiscovery = useCallback(
     (movie: EnrichedMovie, targetFolderId: string) => {
@@ -538,7 +596,7 @@ export default function App() {
 
   const handleExportJson = useCallback(() => {
     exportAllJson();
-    showToast({ message: 'Exported ReelTrack JSON backup' });
+    showToast({ message: 'Exported Movie and TV Tracker JSON backup' });
   }, [exportAllJson, showToast]);
 
   const handleImportJsonFile = useCallback(
@@ -569,11 +627,17 @@ export default function App() {
     async (overrideTvmazeUrl?: string) => {
       const [moviesOk, kellysRes] = await Promise.all([
         pullFromSheet(),
-        refreshKellysShows(overrideTvmazeUrl),
+        refreshKellysShows(overrideTvmazeUrl, { forceEpisodeCheck: true }),
       ]);
+      const newEpNotice =
+        kellysRes.ok && kellysRes.newlyAiredShows.length > 0
+          ? ` · 🎉 New: ${kellysRes.newlyAiredShows
+              .map((s) => `${s.name} (${s.newEpisodeLabel})`)
+              .join(', ')}`
+          : '';
       if (moviesOk && kellysRes.ok) {
         showToast({
-          message: `Synced movies, calendar, and Kelly's Shows (${kellysRes.count})`,
+          message: `Synced movies, calendar, and Kelly's Shows (${kellysRes.count})${newEpNotice}`,
         });
       } else if (moviesOk) {
         showToast({
@@ -582,7 +646,7 @@ export default function App() {
         });
       } else if (kellysRes.ok) {
         showToast({
-          message: `Refreshed Kelly's Shows (${kellysRes.count}), but movie sheet pull failed`,
+          message: `Refreshed Kelly's Shows (${kellysRes.count})${newEpNotice}, but movie sheet pull failed`,
         });
       } else {
         showToast({
@@ -595,10 +659,18 @@ export default function App() {
   );
 
   const handleRefreshKellysShows = useCallback(async () => {
-    const res = await refreshKellysShows();
+    const res = await refreshKellysShows(undefined, {
+      forceEpisodeCheck: true,
+    });
+    const newEpNotice =
+      res.ok && res.newlyAiredShows.length > 0
+        ? ` · 🎉 New: ${res.newlyAiredShows
+            .map((s) => `${s.name} (${s.newEpisodeLabel})`)
+            .join(', ')}`
+        : '';
     showToast({
       message: res.ok
-        ? `Refreshed Kelly's Shows (${res.count} ${res.count === 1 ? 'show' : 'shows'})`
+        ? `Refreshed Kelly's Shows (${res.count} ${res.count === 1 ? 'show' : 'shows'})${newEpNotice}`
         : res.error || "Unable to refresh Kelly's Shows from TVmaze sheet",
     });
   }, [refreshKellysShows, showToast]);
@@ -627,15 +699,84 @@ export default function App() {
     [importTvmazeJson, showToast]
   );
 
+  const handleToggleKellysShowPin = useCallback(
+    (showId: number) => {
+      const res = togglePinShow(showId);
+      if (res) {
+        showToast({
+          message: res.pinned
+            ? `Pinned “${res.showName}” to top of Kelly's Shows`
+            : `Unpinned “${res.showName}”`,
+        });
+      }
+    },
+    [togglePinShow, showToast]
+  );
+
+  const handleToggleKellysWatchStatus = useCallback(
+    async (showId: number, episodes?: Parameters<typeof toggleShowWatchStatus>[1]) => {
+      const res = await toggleShowWatchStatus(showId, episodes);
+      if (!res) return;
+      const code =
+        res.season !== null && res.episode !== null
+          ? ` (S${String(res.season).padStart(2, '0')}E${String(res.episode).padStart(2, '0')})`
+          : '';
+      showToast({
+        message:
+          res.status === 'caught_up'
+            ? `Marked “${res.showName}” ✓ Caught Up${code} & moved to bottom`
+            : `Switched “${res.showName}” back to Watching`,
+      });
+    },
+    [toggleShowWatchStatus, showToast]
+  );
+
+  const handleIncrementKellysEpisode = useCallback(
+    async (showId: number, episodes?: Parameters<typeof incrementShowEpisode>[1]) => {
+      await incrementShowEpisode(showId, episodes);
+    },
+    [incrementShowEpisode]
+  );
+
+  const handleDeleteKellysShow = useCallback(
+    (showId: number) => {
+      const removed = deleteShows([showId]);
+      if (removed.length === 0) return;
+      const showName = removed[0].name;
+      showToast({
+        message: `Removed “${showName}” from Kelly's Shows`,
+        actionLabel: 'Undo',
+        onAction: () => restoreDeletedShows(removed),
+      });
+    },
+    [deleteShows, restoreDeletedShows, showToast]
+  );
+
+  const handleBulkDeleteKellysShows = useCallback(
+    (showIds: number[]) => {
+      const removed = deleteShows(showIds);
+      if (removed.length === 0) return;
+      showToast({
+        message: `Removed ${removed.length} ${removed.length === 1 ? 'show' : 'shows'} from Kelly's Shows`,
+        actionLabel: 'Undo',
+        onAction: () => restoreDeletedShows(removed),
+      });
+    },
+    [deleteShows, restoreDeletedShows, showToast]
+  );
+
   const handleForcePush = useCallback(async () => {
-    const ok = await forcePushToSheet();
+    const [moviesOk] = await Promise.all([
+      forcePushToSheet(),
+      forcePushKellysShows(),
+    ]);
     showToast({
-      message: ok
-        ? 'Pushed movies, calendar events, birthdays & Bears games to Google Sheets'
+      message: moviesOk
+        ? "Pushed movies, calendar events, birthdays, Bears games & Kelly's Shows to Google Sheets"
         : 'Unable to push to Google Sheets — check URL & deployment',
     });
-    return ok;
-  }, [forcePushToSheet, showToast]);
+    return moviesOk;
+  }, [forcePushToSheet, forcePushKellysShows, showToast]);
 
   const handleMarkCalendarSlotWatched = useCallback(
     (dateKey: string, slotIndex: number) => {
@@ -655,32 +796,208 @@ export default function App() {
     (dateKey: string, slotIndex: number) => {
       const result = toggleCalendarShowWatched(dateKey, slotIndex);
       if (!result) return;
-      if (result.watched) {
-        updateShowProgress(result.showId, result.season, result.episode);
-      }
       const epTag =
         result.season !== null && result.episode !== null
           ? ` S${result.season} E${result.episode}`
           : '';
+
+      if (!result.watched) {
+        showToast({
+          message: `Unmarked “${result.name}”${epTag}`,
+        });
+        return;
+      }
+
       showToast({
-        message: result.watched
-          ? `Marked “${result.name}”${epTag} watched`
-          : `Unmarked “${result.name}”${epTag}`,
+        message: `Marked “${result.name}”${epTag} watched`,
+      });
+
+      void markShowWatchedFromCalendar(
+        result.showId,
+        result.season,
+        result.episode
+      ).then((syncRes) => {
+        if (syncRes.updated && syncRes.caughtUp) {
+          showToast({
+            message: `“${result.name}”${epTag} reached final aired episode · Marked ✓ Caught Up & synced to TVmaze`,
+          });
+        } else if (syncRes.updated) {
+          showToast({
+            message: `Updated “${result.name}” to${epTag} & synced to TVmaze`,
+          });
+        } else if (
+          syncRes.skippedOlder &&
+          syncRes.currentSeason !== null &&
+          syncRes.currentEpisode !== null
+        ) {
+          showToast({
+            message: `Marked “${result.name}”${epTag} watched (TVmaze already ahead at S${syncRes.currentSeason} E${syncRes.currentEpisode})`,
+          });
+        }
       });
     },
-    [toggleCalendarShowWatched, updateShowProgress, showToast]
+    [toggleCalendarShowWatched, markShowWatchedFromCalendar, showToast]
+  );
+
+  // Automatic one-time Major Crimes history backfill on app load (guarded by localStorage flag)
+  const majorCrimesAutoBackfillRanRef = useRef(false);
+  useEffect(() => {
+    if (!hasCompletedInitialSheetPull || !hasCompletedInitialTvmazePull) return;
+    if (majorCrimesAutoBackfillRanRef.current) return;
+
+    const BACKFILL_FLAG_KEY = 'majorCrimesBackfilled_v1';
+    try {
+      if (window.localStorage.getItem(BACKFILL_FLAG_KEY) === 'true') {
+        majorCrimesAutoBackfillRanRef.current = true;
+        return;
+      }
+    } catch {
+      // Continue if storage read is unavailable
+    }
+
+    majorCrimesAutoBackfillRanRef.current = true;
+    try {
+      window.localStorage.setItem(BACKFILL_FLAG_KEY, 'true');
+    } catch {
+      // Ignore storage write errors
+    }
+
+    const res = backfillMajorCrimesHistory(allActiveShows, mergedBearsGames);
+    const updatedShowStatus = markShowCaughtUpAtEpisode(
+      { showId: res.majorCrimesShowId, name: 'Major Crimes' },
+      6,
+      13,
+      { totalSeasons: 6, totalEpisodes: 105 }
+    );
+
+    const statusSuffix = updatedShowStatus
+      ? ' · Major Crimes set to ✓ Caught Up (S6 E13) & synced'
+      : ' · Synced to Google Sheets';
+
+    if (res.addedEpisodesCount > 0) {
+      const rangeText =
+        res.earliestAddedDateKey && res.latestAddedDateKey
+          ? ` (${formatShortCalendarDate(res.earliestAddedDateKey)} – ${formatShortCalendarDate(res.latestAddedDateKey)})`
+          : '';
+      showToast({
+        message: `Populated ${res.addedEpisodesCount} Major Crimes episodes across ${res.addedDaysCount} ${res.addedDaysCount === 1 ? 'night' : 'nights'}${rangeText} · All ${res.totalLoggedEpisodes}/105 marked watched${statusSuffix}`,
+      });
+    } else if (res.markedExistingWatchedCount > 0) {
+      showToast({
+        message: `Marked ${res.markedExistingWatchedCount} Major Crimes episodes watched (${res.totalLoggedEpisodes}/105)${statusSuffix}`,
+      });
+    }
+  }, [
+    hasCompletedInitialSheetPull,
+    hasCompletedInitialTvmazePull,
+    backfillMajorCrimesHistory,
+    markShowCaughtUpAtEpisode,
+    allActiveShows,
+    mergedBearsGames,
+    showToast,
+  ]);
+
+  // Automatic one-time pre-population of default recurring Birthdays & Memorial dates
+  const defaultBirthdaysSeededRef = useRef(false);
+  useEffect(() => {
+    if (!hasCompletedInitialSheetPull) return;
+    if (defaultBirthdaysSeededRef.current) return;
+
+    const SEED_FLAG_KEY = 'defaultBirthdaysSeeded_v1';
+    try {
+      if (window.localStorage.getItem(SEED_FLAG_KEY) === 'true') {
+        defaultBirthdaysSeededRef.current = true;
+        return;
+      }
+    } catch {
+      // Continue if storage read is unavailable
+    }
+
+    defaultBirthdaysSeededRef.current = true;
+    try {
+      window.localStorage.setItem(SEED_FLAG_KEY, 'true');
+    } catch {
+      // Ignore storage write errors
+    }
+
+    seedDefaultBirthdays();
+  }, [hasCompletedInitialSheetPull, seedDefaultBirthdays]);
+
+  const handleMoveCalendarItem = useCallback(
+    (
+      kind: 'movie' | 'show',
+      fromDateKey: string,
+      fromSlotIndex: number,
+      toDateKey: string
+    ): boolean => {
+      const res = moveCalendarItem(kind, fromDateKey, fromSlotIndex, toDateKey);
+      if (res.ok) {
+        showToast({
+          message: `Moved “${res.title ?? (kind === 'movie' ? 'Movie' : 'Show')}” to ${formatShortCalendarDate(res.toDateKey)}`,
+        });
+        return true;
+      }
+
+      if (res.reason === 'same_date') {
+        return false;
+      }
+
+      const targetLabel = /^\d{4}-\d{2}-\d{2}$/.test(res.toDateKey)
+        ? formatShortCalendarDate(res.toDateKey)
+        : res.toDateKey;
+
+      if (res.reason === 'target_full') {
+        showToast({
+          message: `${targetLabel} already has all 3 slots full`,
+        });
+      } else if (res.reason === 'duplicate') {
+        showToast({
+          message: `“${res.title ?? 'Movie'}” is already scheduled on ${targetLabel}`,
+        });
+      }
+      return false;
+    },
+    [moveCalendarItem, showToast]
   );
 
   const handleAddBirthday = useCallback(
-    (name: string, month: number, day: number) => {
-      const created = addBirthday(name, month, day);
+    (name: string, month: number, day: number, startYear?: number) => {
+      const created = addBirthday(name, month, day, startYear);
       if (created) {
+        const yearSuffix =
+          typeof created.startYear === 'number'
+            ? `, ${created.startYear}`
+            : '';
         showToast({
-          message: `Added recurring date “${created.name}” (${MONTH_NAMES[created.month - 1]} ${created.day})`,
+          message: `Added recurring date “${created.name}” (${MONTH_NAMES[created.month - 1]} ${created.day}${yearSuffix})`,
         });
       }
     },
     [addBirthday, showToast]
+  );
+
+  const handleUpdateBirthday = useCallback(
+    (
+      birthdayId: string,
+      updates: {
+        name: string;
+        month: number;
+        day: number;
+        startYear?: number;
+      }
+    ) => {
+      const updated = updateBirthday(birthdayId, updates);
+      if (updated) {
+        const yearSuffix =
+          typeof updated.startYear === 'number'
+            ? `, ${updated.startYear}`
+            : '';
+        showToast({
+          message: `Updated “${updated.name}” (${MONTH_NAMES[updated.month - 1]} ${updated.day}${yearSuffix})`,
+        });
+      }
+    },
+    [updateBirthday, showToast]
   );
 
   const handleDeleteBirthday = useCallback(
@@ -700,9 +1017,10 @@ export default function App() {
       date: string,
       opponent: string,
       location: BearsGameLocation,
-      kickoffTime: string
+      kickoffTime: string,
+      score?: string
     ) => {
-      const created = addBearsGame(date, opponent, location, kickoffTime);
+      const created = addBearsGame(date, opponent, location, kickoffTime, score);
       if (created) {
         showToast({
           message: `Added 🏈 ${formatBearsGameLabel(created)} (${formatShortCalendarDate(created.date)})`,
@@ -720,6 +1038,7 @@ export default function App() {
         opponent: string;
         location: BearsGameLocation;
         kickoffTime: string;
+        score?: string;
       }
     ) => {
       const existing = mergedBearsGames.find((g) => g.id === gameId);
@@ -731,6 +1050,21 @@ export default function App() {
       }
     },
     [mergedBearsGames, updateBearsGame, showToast]
+  );
+
+  const handleToggleBearsGameWatched = useCallback(
+    (gameId: string) => {
+      const existing = mergedBearsGames.find((g) => g.id === gameId);
+      const updated = toggleBearsGameWatched(gameId, existing);
+      if (updated) {
+        showToast({
+          message: updated.watched
+            ? `Counted 🏈 ${formatBearsGameLabel(updated)} as watched (+3h)`
+            : `Marked 🏈 ${formatBearsGameLabel(updated)} as skipped (excluded from Football stats)`,
+        });
+      }
+    },
+    [mergedBearsGames, toggleBearsGameWatched, showToast]
   );
 
   const handleDeleteBearsGame = useCallback(
@@ -758,6 +1092,7 @@ export default function App() {
   const isSearching = debouncedQuery.length > 0;
   const isSeriesSection = activeSection === 'series';
   const isCalendarSection = activeSection === 'calendar';
+  const isCalendarStatsSection = activeSection === 'calendar_stats';
   const isFolderSection = activeSection === 'folders';
   const isKellysShowsSection = activeSection === 'kellys_shows';
 
@@ -825,11 +1160,20 @@ export default function App() {
     HOLIDAY_CATEGORIES.find((h) => h.id === holidayCategory) ??
     HOLIDAY_CATEGORIES[0];
 
+  const selectedStreamingProviderName = useMemo(() => {
+    if (filters.providerId === null) return null;
+    return providers.find((p) => p.id === filters.providerId)?.name ?? null;
+  }, [filters.providerId, providers]);
+
   let discoveryHeading = activeSectionMeta.title;
   if (isSearching) {
     discoveryHeading = isSeriesSection
       ? `Movie series matching “${debouncedQuery}”`
       : `US movie results for “${debouncedQuery}”`;
+  } else if (!isSeriesSection && filters.justAddedStreaming) {
+    discoveryHeading = selectedStreamingProviderName
+      ? `Just Added to ${selectedStreamingProviderName} (Last 30 Days)`
+      : 'Just Added to Streaming (Last 30 Days)';
   } else if (activeSection === 'discover') {
     discoveryHeading = currentBrowseMeta.label;
   } else if (activeSection === 'holidays') {
@@ -905,6 +1249,9 @@ export default function App() {
           />
         ) : isCalendarSection ? (
           <CalendarView
+            viewYear={calendarViewPeriod.year}
+            viewMonth={calendarViewPeriod.month}
+            onChangeMonthYear={handleChangeCalendarMonthYear}
             folders={folders}
             activeShows={allActiveShows}
             scheduledDates={scheduledDates}
@@ -912,6 +1259,7 @@ export default function App() {
             bearsGames={mergedBearsGames}
             bearsSyncStatus={bearsSyncStatus}
             bearsLastSyncedAt={bearsLastSyncedAt}
+            genres={genres}
             providers={providers}
             onSetSlot={setCalendarSlot}
             onClearSlot={clearCalendarSlot}
@@ -920,27 +1268,61 @@ export default function App() {
             onUpdateShowSlotEpisode={updateCalendarShowEpisode}
             onToggleShowSlotWatched={handleToggleCalendarShowWatched}
             onClearShowSlot={clearCalendarShowSlot}
-            onSwitchDayToMovies={switchCalendarDayToMovies}
-            onSwitchDayToShows={switchCalendarDayToShows}
+            onMoveCalendarItem={handleMoveCalendarItem}
             onAutoFillDay={autoFillCalendarDay}
             onMarkSlotWatched={handleMarkCalendarSlotWatched}
             onAddBirthday={handleAddBirthday}
+            onUpdateBirthday={handleUpdateBirthday}
             onDeleteBirthday={handleDeleteBirthday}
             onAddBearsGame={handleAddBearsGame}
             onUpdateBearsGame={handleUpdateBearsGame}
+            onToggleBearsGameWatched={handleToggleBearsGameWatched}
             onDeleteBearsGame={handleDeleteBearsGame}
             onRefreshBearsSchedule={handleRefreshBearsSchedule}
             onSelectMovie={setSelectedMovie}
             onNotify={(message) => showToast({ message })}
           />
+        ) : isCalendarStatsSection ? (
+          <CalendarStatsView
+            viewYear={calendarViewPeriod.year}
+            viewMonth={calendarViewPeriod.month}
+            onChangeMonthYear={handleChangeCalendarMonthYear}
+            scheduledDates={scheduledDates}
+            bearsGames={mergedBearsGames}
+            folders={folders}
+            activeShows={allActiveShows}
+            birthdays={birthdays}
+            genres={genres}
+            onSelectMovie={setSelectedMovie}
+          />
         ) : isKellysShowsSection ? (
           <KellysShowsView
             shows={kellysShows}
+            availableFolders={tvmazeFolders}
+            availableViewers={tvmazeViewers}
             syncStatus={tvmazeSyncStatus}
             lastSyncedAt={kellysLastSyncedAt}
             syncError={kellysSyncError}
             onRefresh={handleRefreshKellysShows}
             onImportJsonFile={handleImportTvmazeJsonFile}
+            onTogglePin={handleToggleKellysShowPin}
+            onSelectProgress={updateShowProgress}
+            onIncrementEpisode={(id, eps) =>
+              void handleIncrementKellysEpisode(id, eps)
+            }
+            onToggleWatchStatus={(id, eps) =>
+              void handleToggleKellysWatchStatus(id, eps)
+            }
+            onMoveToTop={moveShowToTop}
+            onMoveStep={moveShowStep}
+            onUpdateViewers={updateShowViewers}
+            onUpdateFolder={updateShowFolder}
+            onDeleteShow={handleDeleteKellysShow}
+            onBulkSetWatchStatus={bulkSetWatchStatus}
+            onBulkSetPinned={bulkSetPinned}
+            onBulkChangeFolder={bulkChangeFolder}
+            onBulkDeleteShows={handleBulkDeleteKellysShows}
+            onHydrateEpisodeMeta={hydrateShowEpisodeMeta}
           />
         ) : (
           <>
@@ -973,16 +1355,25 @@ export default function App() {
               yearOptions={DISCOVERY_YEAR_OPTIONS}
               sortField={
                 sortField === 'custom' || sortField === 'recent'
-                  ? 'popularity'
+                  ? 'release_date'
                   : sortField
               }
               sortDirection={sortDirection}
+              sortDirectionLabels={
+                activeSection === 'coming_soon'
+                  ? { desc: 'Latest First', asc: 'Soonest First' }
+                  : { desc: 'Newest First', asc: 'Oldest First' }
+              }
               viewMode={viewMode}
               showViewToggle={!isSeriesSection}
               showHolidayDiscoverySelect={activeSection === 'holidays'}
               holidayCategory={holidayCategory}
               showDiscoverSubTabs={activeSection === 'discover'}
               browseTab={browseTab}
+              showJustAddedStreamingToggle={!isSeriesSection}
+              onToggleJustAddedStreaming={toggleJustAddedStreaming}
+              isRefreshing={isRefreshing}
+              onRefreshCatalog={handleRefreshCatalog}
               activeFilterCount={activeFilterCount}
               resultCount={
                 isSeriesSection
@@ -1239,8 +1630,8 @@ export default function App() {
       <footer className="mt-10 border-t border-white/[0.06] py-5">
         <div className="mx-auto flex max-w-[1440px] flex-col items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:flex-row sm:px-6 lg:px-8">
           <p>
-            ReelTrack · United States movie releases, MPAA ratings, and US watch
-            availability
+            Movie and TV Tracker · United States movie releases, MPAA ratings,
+            and US watch availability
           </p>
           <p>
             Movie data powered by{' '}

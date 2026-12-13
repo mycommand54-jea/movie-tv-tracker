@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { getPosterUrl, getProviderLogoUrl } from '../config/tmdb';
 import {
+  formatOriginalLanguageName,
   formatRuntime,
   formatUSDate,
   getCachedMovieRuntime,
@@ -185,6 +186,17 @@ export function MovieTableView({
                           ? ` · ${rowMeta.entry.holiday}`
                           : ''}
                       </div>
+                      {movie.isInternationalEnglishDub && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span className="inline-flex items-center rounded border border-white/[0.12] bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                            {formatOriginalLanguageName(movie.originalLanguage)}
+                          </span>
+                          <span className="inline-flex items-center gap-0.5 rounded border border-[#01B4E4]/35 bg-[#01B4E4]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#7CE3FF]">
+                            <span aria-hidden="true">🌐</span>
+                            <span>English Dub / Audio</span>
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </td>

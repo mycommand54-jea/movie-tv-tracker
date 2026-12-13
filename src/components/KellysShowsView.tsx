@@ -1,47 +1,64 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Info,
+  ArrowDownRight,
+  Check,
   Pin,
   Play,
   RefreshCw,
   RotateCcw,
   Search,
-  Star,
+  Trash2,
   Tv,
   Upload,
   X,
 } from 'lucide-react';
-import { sortKellysShowsDefault } from '../services/tvmazeSync';
+import {
+  fetchShowEpisodesFromTvmaze,
+  getCachedShowEpisodes,
+  isShowEpisodesCacheFresh,
+} from '../services/tvmazeEpisodes';
+import { isShowCaughtUp, sortKellysShowsDefault } from '../services/tvmazeSync';
 import type {
   KellysShow,
   KellysShowSortOption,
   SyncStatus,
+  TvmazeEpisode,
+  TvmazeWatchStatus,
 } from '../types/movie';
+import { KellysShowCard } from './KellysShowCard';
 import { KellysShowDetailsModal } from './KellysShowDetailsModal';
 import { MovieCardSkeleton } from './MovieCardSkeleton';
 
+type WatchStateFilter = 'all' | 'watching' | 'caught_up';
+
 interface KellysShowsViewProps {
   shows: KellysShow[];
+  availableFolders: string[];
+  availableViewers: string[];
   syncStatus: SyncStatus;
   lastSyncedAt: string | null;
   syncError: string | null;
   onRefresh: () => Promise<void>;
   onImportJsonFile: (file: File) => void;
-}
-
-function getStatusPillClass(status: string): string {
-  const lower = status.toLowerCase();
-  if (lower === 'running') {
-    return 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300';
-  }
-  if (lower.includes('determined') || lower.includes('development')) {
-    return 'border-amber-500/35 bg-amber-500/15 text-amber-300';
-  }
-  if (lower === 'ended') {
-    return 'border-slate-500/35 bg-slate-500/15 text-slate-300';
-  }
-  return 'border-white/[0.12] bg-white/[0.06] text-slate-300';
+  onTogglePin: (showId: number) => void;
+  onSelectProgress: (showId: number, season: number, episode: number) => void;
+  onIncrementEpisode: (showId: number, episodes?: TvmazeEpisode[]) => void;
+  onToggleWatchStatus: (showId: number, episodes?: TvmazeEpisode[]) => void;
+  onMoveToTop: (showId: number) => void;
+  onMoveStep: (showId: number, direction: 'up' | 'down') => void;
+  onUpdateViewers: (showId: number, viewers: string[]) => void;
+  onUpdateFolder: (showId: number, folder: string) => void;
+  onDeleteShow: (showId: number) => void;
+  onBulkSetWatchStatus: (
+    showIds: number[],
+    status: TvmazeWatchStatus,
+    episodesMap?: Map<number, TvmazeEpisode[]>
+  ) => void;
+  onBulkSetPinned: (showIds: number[], pinned: boolean) => void;
+  onBulkChangeFolder: (showIds: number[], folder: string) => void;
+  onBulkDeleteShows: (showIds: number[]) => void;
+  onHydrateEpisodeMeta: (showId: number, episodes: TvmazeEpisode[]) => void;
 }
 
 function formatSyncTimestamp(iso: string | null): string {
@@ -54,196 +71,251 @@ function formatSyncTimestamp(iso: string | null): string {
   });
 }
 
-function formatTotalsLine(show: KellysShow): string | null {
-  const parts: string[] = [];
-  if (show.totalSeasons !== null) {
-    parts.push(
-      `${show.totalSeasons} ${show.totalSeasons === 1 ? 'Season' : 'Seasons'}`
-    );
-  }
-  if (show.totalEpisodes !== null) {
-    parts.push(
-      `${show.totalEpisodes} ${show.totalEpisodes === 1 ? 'Episode' : 'Episodes'}`
-    );
-  }
-  return parts.length > 0 ? parts.join(' · ') : null;
-}
-
-interface KellysShowCardProps {
-  show: KellysShow;
-  onOpenDetails: (show: KellysShow) => void;
-}
-
-function KellysShowCard({ show, onOpenDetails }: KellysShowCardProps) {
-  const [posterFailed, setPosterFailed] = useState(false);
-
-  const premiereYear = show.premiered ? show.premiered.slice(0, 4) : '';
-  const hasProgress = show.season !== null && show.episode !== null;
-  const totalsLine = formatTotalsLine(show);
-  const genresText = show.genres.join(' · ');
-
-  return (
-    <article className="group flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F1D2E] transition-colors duration-150 hover:border-white/[0.18]">
-      {/* Poster Frame */}
-      <button
-        type="button"
-        onClick={() => onOpenDetails(show)}
-        aria-label={`View details for ${show.name}`}
-        className="relative aspect-[2/3] w-full overflow-hidden bg-[#08121E] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#01B4E4]"
-      >
-        {show.imageMedium && !posterFailed ? (
-          <img
-            src={show.imageMedium}
-            alt={`${show.name} poster`}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => setPosterFailed(true)}
-            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-          />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#13253A] to-[#08121E] p-4 text-center">
-            <Tv className="h-8 w-8 text-slate-500" aria-hidden="true" />
-            <span className="text-xs font-semibold text-slate-300 line-clamp-3">
-              {show.name}
-            </span>
-          </div>
-        )}
-
-        {/* Top Contrast Scrim for Badges */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/75 via-black/30 to-transparent"
-        />
-
-        {/* Pinned Badge (Top-Left) */}
-        {show.isPinned && (
-          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-[#08121E]/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 backdrop-blur-sm">
-            <Pin className="h-2.5 w-2.5 fill-amber-300/30" aria-hidden="true" />
-            <span>Pinned</span>
-          </span>
-        )}
-
-        {/* Star Rating Badge (Top-Right) */}
-        {show.rating !== null && (
-          <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-white/[0.15] bg-[#08121E]/90 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-amber-300 backdrop-blur-sm">
-            <Star
-              className="h-3 w-3 fill-amber-400 text-amber-400"
-              aria-hidden="true"
-            />
-            <span>{show.rating.toFixed(1)}</span>
-          </span>
-        )}
-      </button>
-
-      {/* Card Body */}
-      <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
-        <div className="space-y-1.5">
-          {/* Show Title */}
-          <button
-            type="button"
-            onClick={() => onOpenDetails(show)}
-            title={show.name}
-            className="block w-full text-left font-display text-sm font-bold leading-snug text-white transition-colors hover:text-[#7CE3FF] line-clamp-2 focus-visible:outline-none focus-visible:text-[#7CE3FF]"
-          >
-            {show.name}
-          </button>
-
-          {/* Network • Premiere Year • Status Pill */}
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-slate-300">
-            {show.network && (
-              <span className="truncate max-w-[120px] font-medium text-slate-200">
-                {show.network}
-              </span>
-            )}
-            {show.network && premiereYear && (
-              <span className="text-slate-600" aria-hidden="true">
-                •
-              </span>
-            )}
-            {premiereYear && (
-              <span className="font-mono tabular-nums text-slate-400">
-                {premiereYear}
-              </span>
-            )}
-            {show.status && (
-              <>
-                {(show.network || premiereYear) && (
-                  <span className="text-slate-600" aria-hidden="true">
-                    •
-                  </span>
-                )}
-                <span
-                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${getStatusPillClass(
-                    show.status
-                  )}`}
-                >
-                  {show.status}
-                </span>
-              </>
-            )}
-          </div>
-
-          {/* Genres */}
-          {genresText && (
-            <p
-              title={genresText}
-              className="truncate text-[11px] text-slate-400"
-            >
-              {genresText}
-            </p>
-          )}
-
-          {/* Watch Progress & Totals Line */}
-          {(hasProgress || totalsLine) && (
-            <div className="space-y-0.5 pt-0.5 text-[11px]">
-              {hasProgress && (
-                <p className="font-mono font-semibold tabular-nums text-[#7CE3FF]">
-                  S{show.season} E{show.episode}
-                </p>
-              )}
-              {totalsLine && (
-                <p className="truncate font-mono text-[10.5px] tabular-nums text-slate-400">
-                  {totalsLine}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Details / Trailer Action Button */}
-        <button
-          type="button"
-          onClick={() => onOpenDetails(show)}
-          className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#0A1624] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-[#01B4E4]/60 hover:bg-[#10243A] hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4] touch-manipulation"
-        >
-          {show.trailerUrl ? (
-            <Play className="h-3.5 w-3.5 text-[#01B4E4]" aria-hidden="true" />
-          ) : (
-            <Info className="h-3.5 w-3.5 text-[#01B4E4]" aria-hidden="true" />
-          )}
-          <span>Details / Trailer</span>
-        </button>
-      </div>
-    </article>
-  );
-}
-
 export function KellysShowsView({
   shows,
+  availableFolders,
+  availableViewers,
   syncStatus,
   lastSyncedAt,
   syncError,
   onRefresh,
   onImportJsonFile,
+  onTogglePin,
+  onSelectProgress,
+  onIncrementEpisode,
+  onToggleWatchStatus,
+  onMoveToTop,
+  onMoveStep,
+  onUpdateViewers,
+  onUpdateFolder,
+  onDeleteShow,
+  onBulkSetWatchStatus,
+  onBulkSetPinned,
+  onBulkChangeFolder,
+  onBulkDeleteShows,
+  onHydrateEpisodeMeta,
 }: KellysShowsViewProps) {
   const [titleQuery, setTitleQuery] = useState('');
   const [sortOption, setSortOption] =
     useState<KellysShowSortOption>('tvmaze_order');
   const [selectedNetwork, setSelectedNetwork] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
-  const [selectedShow, setSelectedShow] = useState<KellysShow | null>(null);
+  const [watchStateFilter, setWatchStateFilter] =
+    useState<WatchStateFilter>('all');
+
+  const [selectedShowId, setSelectedShowId] = useState<number | null>(null);
+  const [modalInitialTab, setModalInitialTab] = useState<
+    'overview' | 'seasons'
+  >('overview');
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkFolderChoice, setBulkFolderChoice] = useState<string>('');
+  const [dismissedAlertSignature, setDismissedAlertSignature] = useState<
+    string | null
+  >(null);
+  const [highlightedShowId, setHighlightedShowId] = useState<number | null>(
+    null
+  );
+  const highlightTimerRef = useRef<number | null>(null);
+
+  // Episode map loaded from cache + TVmaze public API
+  const [episodesByShowId, setEpisodesByShowId] = useState<
+    Record<number, TvmazeEpisode[]>
+  >(() => {
+    const initial: Record<number, TvmazeEpisode[]> = {};
+    for (const s of shows) {
+      const cached = getCachedShowEpisodes(s.id);
+      if (cached) initial[s.id] = cached;
+    }
+    return initial;
+  });
+  const [loadingEpisodeIds, setLoadingEpisodeIds] = useState<Set<number>>(
+    new Set()
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const episodesRef = useRef(episodesByShowId);
+  episodesRef.current = episodesByShowId;
+
+  // Keep selectedIds clean if shows are removed
+  useEffect(() => {
+    const validIds = new Set(shows.map((s) => s.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [shows]);
+
+  // Seed episode map from localStorage cache whenever shows list changes
+  useEffect(() => {
+    setEpisodesByShowId((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const s of shows) {
+        if (!next[s.id]) {
+          const cached = getCachedShowEpisodes(s.id);
+          if (cached) {
+            next[s.id] = cached;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [shows]);
+
+  const requestShowEpisodes = useCallback(
+    async (showId: number) => {
+      if (
+        episodesRef.current[showId] &&
+        isShowEpisodesCacheFresh(showId)
+      ) {
+        return;
+      }
+      setLoadingEpisodeIds((prev) => {
+        if (prev.has(showId)) return prev;
+        const next = new Set(prev);
+        next.add(showId);
+        return next;
+      });
+      try {
+        const eps = await fetchShowEpisodesFromTvmaze(showId);
+        setEpisodesByShowId((prev) => ({ ...prev, [showId]: eps }));
+        onHydrateEpisodeMeta(showId, eps);
+      } catch {
+        // Silent fallback to sheet metadata
+      } finally {
+        setLoadingEpisodeIds((prev) => {
+          if (!prev.has(showId)) return prev;
+          const next = new Set(prev);
+          next.delete(showId);
+          return next;
+        });
+      }
+    },
+    [onHydrateEpisodeMeta]
+  );
+
+  // Polite concurrency-2 background TVmaze episode fetcher for Kelly's Shows
+  const showIdsSignature = useMemo(
+    () => shows.map((s) => s.id).join(','),
+    [shows]
+  );
+
+  useEffect(() => {
+    const idsToFetch = shows
+      .map((s) => s.id)
+      .filter((id) => !isShowEpisodesCacheFresh(id));
+    if (idsToFetch.length === 0) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    let cursor = 0;
+
+    async function worker() {
+      while (!cancelled && cursor < idsToFetch.length) {
+        const currentIdx = cursor;
+        cursor += 1;
+        const showId = idsToFetch[currentIdx];
+        if (!showId) continue;
+
+        try {
+          const eps = await fetchShowEpisodesFromTvmaze(showId, {
+            signal: controller.signal,
+          });
+          if (!cancelled) {
+            setEpisodesByShowId((prev) => ({ ...prev, [showId]: eps }));
+            onHydrateEpisodeMeta(showId, eps);
+          }
+        } catch {
+          // Ignore individual fetch errors or abort
+        }
+
+        if (!cancelled && cursor < idsToFetch.length) {
+          await new Promise((resolve) => window.setTimeout(resolve, 140));
+        }
+      }
+    }
+
+    const workers = [worker(), worker()];
+    void Promise.all(workers);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [showIdsSignature, onHydrateEpisodeMeta]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { watchingCount, caughtUpCount, newEpisodeShows } = useMemo(() => {
+    let watching = 0;
+    let caught = 0;
+    const newlyAired: KellysShow[] = [];
+    for (const s of shows) {
+      if (isShowCaughtUp(s)) {
+        caught += 1;
+      } else {
+        watching += 1;
+        if (s.hasNewEpisode) {
+          newlyAired.push(s);
+        }
+      }
+    }
+    return {
+      watchingCount: watching,
+      caughtUpCount: caught,
+      newEpisodeShows: newlyAired,
+    };
+  }, [shows]);
+
+  const newEpisodeAlertSignature = useMemo(
+    () =>
+      newEpisodeShows
+        .map((s) => `${s.id}:${s.newEpisodeLabel ?? ''}`)
+        .sort()
+        .join('|'),
+    [newEpisodeShows]
+  );
+
+  const showNewEpisodeBanner =
+    newEpisodeShows.length > 0 &&
+    dismissedAlertSignature !== newEpisodeAlertSignature;
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleJumpToNewEpisodeShow = useCallback((showId: number) => {
+    setTitleQuery('');
+    setSelectedNetwork('all');
+    setSelectedStatus('all');
+    setWatchStateFilter((prev) => (prev === 'caught_up' ? 'all' : prev));
+    setSortOption('tvmaze_order');
+    setHighlightedShowId(showId);
+
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedShowId(null);
+      highlightTimerRef.current = null;
+    }, 2600);
+
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        const el = document.getElementById(`kellys-show-card-${showId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 60);
+    });
+  }, []);
 
   const networkOptions = useMemo(() => {
     const set = new Set<string>();
@@ -265,9 +337,43 @@ export function KellysShowsView({
     );
   }, [shows]);
 
+  // Compute tier index maps on the canonical Kelly's Shows list for accurate Top/Up/Down states
+  const tierBoundsById = useMemo(() => {
+    const ordered = sortKellysShowsDefault(shows);
+    const pinnedWatching = ordered.filter(
+      (s) => !isShowCaughtUp(s) && s.isPinned
+    );
+    const unpinnedWatching = ordered.filter(
+      (s) => !isShowCaughtUp(s) && !s.isPinned
+    );
+    const caughtUp = ordered.filter((s) => isShowCaughtUp(s));
+
+    const map = new Map<
+      number,
+      { canMoveTop: boolean; canMoveUp: boolean; canMoveDown: boolean }
+    >();
+
+    for (const group of [pinnedWatching, unpinnedWatching, caughtUp]) {
+      group.forEach((s, idx) => {
+        map.set(s.id, {
+          canMoveTop: idx > 0,
+          canMoveUp: idx > 0,
+          canMoveDown: idx < group.length - 1,
+        });
+      });
+    }
+    return map;
+  }, [shows]);
+
   const filteredAndSortedShows = useMemo(() => {
     const q = titleQuery.trim().toLowerCase();
     const filtered = shows.filter((show) => {
+      if (watchStateFilter === 'watching' && isShowCaughtUp(show)) {
+        return false;
+      }
+      if (watchStateFilter === 'caught_up' && !isShowCaughtUp(show)) {
+        return false;
+      }
       if (q) {
         const matchesTitle = show.name.toLowerCase().includes(q);
         const matchesGenre = show.genres.some((g) =>
@@ -299,26 +405,39 @@ export function KellysShowsView({
       if (sortOption === 'title') {
         return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
       }
-      // premiere_date (newest first)
       const ad = a.premiered || '0000-00-00';
       const bd = b.premiered || '0000-00-00';
       if (bd !== ad) return bd.localeCompare(ad);
       return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
     });
-  }, [shows, titleQuery, selectedNetwork, selectedStatus, sortOption]);
+  }, [
+    shows,
+    titleQuery,
+    selectedNetwork,
+    selectedStatus,
+    watchStateFilter,
+    sortOption,
+  ]);
 
   const hasActiveFilters =
     titleQuery.trim().length > 0 ||
     selectedNetwork !== 'all' ||
-    selectedStatus !== 'all';
+    selectedStatus !== 'all' ||
+    watchStateFilter !== 'all';
 
   const isSyncing = syncStatus === 'syncing';
   const showInitialSkeleton = isSyncing && shows.length === 0;
+
+  const selectedShow = useMemo(
+    () => shows.find((s) => s.id === selectedShowId) ?? null,
+    [shows, selectedShowId]
+  );
 
   function handleResetFilters() {
     setTitleQuery('');
     setSelectedNetwork('all');
     setSelectedStatus('all');
+    setWatchStateFilter('all');
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -328,6 +447,54 @@ export function KellysShowsView({
     }
     e.target.value = '';
   }
+
+  function handleToggleSelect(showId: number) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(showId)) next.delete(showId);
+      else next.add(showId);
+      return next;
+    });
+  }
+
+  function handleSelectAllVisible() {
+    setSelectedIds(new Set(filteredAndSortedShows.map((s) => s.id)));
+  }
+
+  function handleClearSelection() {
+    setSelectedIds(new Set());
+  }
+
+  function handleOpenDetails(
+    show: KellysShow,
+    initialTab: 'overview' | 'seasons' = 'overview'
+  ) {
+    setModalInitialTab(initialTab);
+    setSelectedShowId(show.id);
+    if (initialTab === 'seasons') {
+      void requestShowEpisodes(show.id);
+    }
+  }
+
+  function handleReorderToTop(showId: number) {
+    if (sortOption !== 'tvmaze_order') setSortOption('tvmaze_order');
+    onMoveToTop(showId);
+  }
+
+  function handleReorderStep(showId: number, direction: 'up' | 'down') {
+    if (sortOption !== 'tvmaze_order') setSortOption('tvmaze_order');
+    onMoveStep(showId, direction);
+  }
+
+  const selectedIdArray = useMemo(() => Array.from(selectedIds), [selectedIds]);
+
+  const episodesMapForBulk = useMemo(() => {
+    const m = new Map<number, TvmazeEpisode[]>();
+    for (const [k, v] of Object.entries(episodesByShowId)) {
+      m.set(Number(k), v);
+    }
+    return m;
+  }, [episodesByShowId]);
 
   return (
     <div className="space-y-4">
@@ -340,15 +507,27 @@ export function KellysShowsView({
             </h1>
             <span className="font-mono text-xs tabular-nums text-slate-400">
               {shows.length} {shows.length === 1 ? 'show' : 'shows'}
+              {shows.length > 0 && (
+                <>
+                  {' · '}
+                  <span className="text-sky-300">{watchingCount} watching</span>
+                  {' · '}
+                  <span className="text-emerald-300">
+                    {caughtUpCount} caught up
+                  </span>
+                </>
+              )}
             </span>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            Synced live from TVmaze Tracker Google Sheet
+            Synced two-way with TVmaze Tracker Google Sheet
             {lastSyncedAt && (
               <>
                 {' · '}
                 <span className="font-mono tabular-nums text-slate-300">
-                  Updated {formatSyncTimestamp(lastSyncedAt)}
+                  {isSyncing
+                    ? 'Syncing...'
+                    : `Updated ${formatSyncTimestamp(lastSyncedAt)}`}
                 </span>
               </>
             )}
@@ -361,14 +540,14 @@ export function KellysShowsView({
             type="button"
             disabled={isSyncing}
             onClick={() => void onRefresh()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#01B4E4] px-3.5 text-xs font-semibold text-[#05121D] transition-colors hover:bg-[#2BC7F2] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4] touch-manipulation"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#07111D] transition-colors hover:bg-amber-300 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 touch-manipulation"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`}
               aria-hidden="true"
             />
             <span>
-              {isSyncing ? 'Refreshing...' : "Refresh Kelly's Shows"}
+              {isSyncing ? 'Syncing...' : "Refresh Kelly's Shows"}
             </span>
           </button>
 
@@ -382,13 +561,88 @@ export function KellysShowsView({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#0A1624] px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:border-[#01B4E4]/60 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4] touch-manipulation"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#0A1624] px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 touch-manipulation"
           >
-            <Upload className="h-3.5 w-3.5 text-[#01B4E4]" aria-hidden="true" />
+            <Upload className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
             <span>Import TVmaze JSON</span>
           </button>
         </div>
       </div>
+
+      {/* Dismissible New Episode Alert Banner when 1+ Caught Up shows have newly aired episodes */}
+      {showNewEpisodeBanner && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-xl border-2 border-amber-400/80 bg-gradient-to-r from-[#13263D] via-[#152B44] to-[#0F2136] px-4 py-3 shadow-[0_0_24px_rgba(251,191,36,0.16)] sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-bold text-white">
+              <span aria-hidden="true">🎉</span>
+              <span>
+                {newEpisodeShows.length === 1
+                  ? 'New episode aired for:'
+                  : 'New episodes aired for:'}
+              </span>
+              <span className="font-semibold text-amber-300">
+                {newEpisodeShows
+                  .map((s) =>
+                    s.newEpisodeLabel
+                      ? `${s.name} (${s.newEpisodeLabel})`
+                      : s.name
+                  )
+                  .join(', ')}
+              </span>
+            </div>
+
+            {newEpisodeShows.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {newEpisodeShows.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => handleJumpToNewEpisodeShow(s.id)}
+                    className="inline-flex items-center gap-1 rounded-full border border-cyan-400/50 bg-cyan-500/15 px-2.5 py-0.5 text-[11px] font-bold text-cyan-100 transition-colors hover:border-amber-300 hover:bg-amber-400 hover:text-[#07111D] touch-manipulation"
+                  >
+                    <ArrowDownRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {s.name}
+                      {s.newEpisodeLabel ? ` (${s.newEpisodeLabel})` : ''}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                handleJumpToNewEpisodeShow(newEpisodeShows[0].id)
+              }
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-extrabold text-[#07111D] transition-colors hover:bg-amber-300 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 touch-manipulation"
+            >
+              <ArrowDownRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {newEpisodeShows.length === 1
+                  ? 'Jump to Show'
+                  : 'Jump to First'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setDismissedAlertSignature(newEpisodeAlertSignature)
+              }
+              aria-label="Dismiss new episode alert"
+              title="Dismiss alert"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.15] bg-[#08121E]/80 text-slate-300 transition-colors hover:border-white/35 hover:text-white touch-manipulation"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toolbar Filters */}
       <div className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-[#0F1D2E] p-3 lg:flex-row lg:items-center lg:justify-between">
@@ -403,9 +657,9 @@ export function KellysShowsView({
               type="text"
               value={titleQuery}
               onChange={(e) => setTitleQuery(e.target.value)}
-              placeholder="Filter by title..."
+              placeholder="Filter by title, genre, or network..."
               aria-label="Filter Kelly's shows by title"
-              className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#08121E] pl-8 pr-8 text-xs text-white placeholder:text-slate-500 focus:border-[#01B4E4] focus:outline-none focus:ring-2 focus:ring-[#01B4E4]/25"
+              className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#08121E] pl-8 pr-8 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
             />
             {titleQuery && (
               <button
@@ -419,6 +673,34 @@ export function KellysShowsView({
             )}
           </div>
 
+          {/* Segmented Watch State Filter (All / Watching / Caught Up) */}
+          <div className="inline-flex h-9 items-center rounded-lg border border-white/[0.1] bg-[#08121E] p-0.5">
+            {(
+              [
+                { id: 'all', label: `All (${shows.length})` },
+                { id: 'watching', label: `Watching (${watchingCount})` },
+                { id: 'caught_up', label: `Caught Up (${caughtUpCount})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setWatchStateFilter(opt.id)}
+                className={`h-full rounded-md px-2.5 text-[11.5px] font-semibold transition-colors whitespace-nowrap ${
+                  watchStateFilter === opt.id
+                    ? opt.id === 'caught_up'
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : opt.id === 'watching'
+                        ? 'bg-sky-500/25 text-sky-200'
+                        : 'bg-amber-400 text-[#07111D]'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           {/* Sort Dropdown */}
           <select
             aria-label="Sort Kelly's shows"
@@ -426,7 +708,7 @@ export function KellysShowsView({
             onChange={(e) =>
               setSortOption(e.target.value as KellysShowSortOption)
             }
-            className="h-9 rounded-lg border border-white/[0.1] bg-[#08121E] px-2.5 text-xs font-medium text-slate-200 focus:border-[#01B4E4] focus:outline-none focus:ring-2 focus:ring-[#01B4E4]/25"
+            className="h-9 rounded-lg border border-white/[0.1] bg-[#08121E] px-2.5 text-xs font-medium text-slate-200 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
           >
             <option value="tvmaze_order">
               Sort: TVmaze Order (Pinned &amp; SortOrder)
@@ -441,7 +723,7 @@ export function KellysShowsView({
             aria-label="Filter by network"
             value={selectedNetwork}
             onChange={(e) => setSelectedNetwork(e.target.value)}
-            className="h-9 rounded-lg border border-white/[0.1] bg-[#08121E] px-2.5 text-xs font-medium text-slate-200 focus:border-[#01B4E4] focus:outline-none focus:ring-2 focus:ring-[#01B4E4]/25"
+            className="h-9 rounded-lg border border-white/[0.1] bg-[#08121E] px-2.5 text-xs font-medium text-slate-200 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
           >
             <option value="all">All Networks</option>
             {networkOptions.map((net) => (
@@ -456,7 +738,7 @@ export function KellysShowsView({
             aria-label="Filter by status"
             value={selectedStatus}
             onChange={(e) => setSelectedStatus(e.target.value)}
-            className="h-9 rounded-lg border border-white/[0.1] bg-[#08121E] px-2.5 text-xs font-medium text-slate-200 focus:border-[#01B4E4] focus:outline-none focus:ring-2 focus:ring-[#01B4E4]/25"
+            className="h-9 rounded-lg border border-white/[0.1] bg-[#08121E] px-2.5 text-xs font-medium text-slate-200 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25"
           >
             <option value="all">All Statuses</option>
             {statusOptions.map((status) => (
@@ -470,7 +752,7 @@ export function KellysShowsView({
             <button
               type="button"
               onClick={handleResetFilters}
-              className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#7CE3FF] transition-colors hover:bg-white/[0.06] whitespace-nowrap"
+              className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-amber-300 transition-colors hover:bg-white/[0.06] whitespace-nowrap"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Clear Filters</span>
@@ -486,13 +768,124 @@ export function KellysShowsView({
         </div>
       </div>
 
+      {/* Contextual Bulk Actions Bar when 1+ Shows Are Selected */}
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#01B4E4]/45 bg-[#0C2035] px-4 py-2.5">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-white">
+            <span className="font-mono tabular-nums text-[#7CE3FF]">
+              {selectedIds.size} selected
+            </span>
+            <button
+              type="button"
+              onClick={handleSelectAllVisible}
+              className="text-slate-300 underline-offset-2 hover:text-white hover:underline"
+            >
+              Select all ({filteredAndSortedShows.length})
+            </button>
+            <button
+              type="button"
+              onClick={handleClearSelection}
+              className="text-slate-400 underline-offset-2 hover:text-white hover:underline"
+            >
+              Clear
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onBulkSetWatchStatus(selectedIdArray, 'watching');
+                handleClearSelection();
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-500/20 px-2.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 whitespace-nowrap"
+            >
+              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+              <span>Watching</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onBulkSetWatchStatus(
+                  selectedIdArray,
+                  'caught_up',
+                  episodesMapForBulk
+                );
+                handleClearSelection();
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30 whitespace-nowrap"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Caught Up</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onBulkSetPinned(selectedIdArray, true);
+                handleClearSelection();
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-400/15 px-2.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 whitespace-nowrap"
+            >
+              <Pin className="h-3 w-3" aria-hidden="true" />
+              <span>Pin</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onBulkSetPinned(selectedIdArray, false);
+                handleClearSelection();
+              }}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.14] bg-[#08121E] px-2.5 text-xs font-semibold text-slate-200 hover:text-white whitespace-nowrap"
+            >
+              <span>Unpin</span>
+            </button>
+
+            <select
+              aria-label="Move selected shows to folder"
+              value={bulkFolderChoice}
+              onChange={(e) => {
+                const folder = e.target.value;
+                if (folder) {
+                  onBulkChangeFolder(selectedIdArray, folder);
+                  setBulkFolderChoice('');
+                  handleClearSelection();
+                }
+              }}
+              className="h-8 rounded-lg border border-white/[0.14] bg-[#08121E] px-2 text-xs font-semibold text-slate-200 focus:border-[#01B4E4] focus:outline-none"
+            >
+              <option value="">Set Folder...</option>
+              {availableFolders.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                onBulkDeleteShows(selectedIdArray);
+                handleClearSelection();
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Delete</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Non-blocking Sync Error Notice when cached shows are visible */}
       {syncError && shows.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
           <div className="flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
             <span>
-              Live refresh failed ({syncError}). Showing your last cached list.
+              Sync notice ({syncError}). Showing your latest local changes.
             </span>
           </div>
           <button
@@ -509,9 +902,9 @@ export function KellysShowsView({
       {showInitialSkeleton ? (
         <div
           aria-label="Loading Kelly's shows"
-          className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 sm:gap-4"
+          className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
         >
-          {Array.from({ length: 12 }).map((_, idx) => (
+          {Array.from({ length: 8 }).map((_, idx) => (
             <MovieCardSkeleton key={idx} />
           ))}
         </div>
@@ -530,7 +923,7 @@ export function KellysShowsView({
             <button
               type="button"
               onClick={() => void onRefresh()}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#01B4E4] px-4 text-xs sm:text-sm font-semibold text-[#05121D] transition-colors hover:bg-[#2BC7F2]"
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-amber-400 px-4 text-xs sm:text-sm font-bold text-[#07111D] transition-colors hover:bg-amber-300"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               <span>Try Again</span>
@@ -538,7 +931,7 @@ export function KellysShowsView({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.14] bg-[#0A1624] px-4 text-xs sm:text-sm font-semibold text-slate-200 transition-colors hover:border-[#01B4E4]/60 hover:text-white"
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.14] bg-[#0A1624] px-4 text-xs sm:text-sm font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
             >
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>Import TVmaze JSON</span>
@@ -563,7 +956,7 @@ export function KellysShowsView({
             <button
               type="button"
               onClick={() => void onRefresh()}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#01B4E4] px-4 text-xs sm:text-sm font-semibold text-[#05121D] transition-colors hover:bg-[#2BC7F2]"
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-amber-400 px-4 text-xs sm:text-sm font-bold text-[#07111D] transition-colors hover:bg-amber-300"
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               <span>Refresh Kelly&apos;s Shows</span>
@@ -571,7 +964,7 @@ export function KellysShowsView({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.14] bg-[#0A1624] px-4 text-xs sm:text-sm font-semibold text-slate-200 transition-colors hover:border-[#01B4E4]/60 hover:text-white"
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/[0.14] bg-[#0A1624] px-4 text-xs sm:text-sm font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-white"
             >
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>Import TVmaze JSON</span>
@@ -589,33 +982,76 @@ export function KellysShowsView({
             No matching shows
           </h2>
           <p className="mt-1.5 text-sm text-slate-400">
-            Try adjusting your title search, network, or status filter.
+            Try adjusting your title search, watch status, network, or status
+            filter.
           </p>
           <button
             type="button"
             onClick={handleResetFilters}
-            className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-[#01B4E4] px-4 text-xs sm:text-sm font-semibold text-[#05121D] transition-colors hover:bg-[#2BC7F2]"
+            className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-amber-400 px-4 text-xs sm:text-sm font-bold text-[#07111D] transition-colors hover:bg-amber-300"
           >
             Clear Filters
           </button>
         </div>
       ) : (
-        /* Populated Poster Grid */
-        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 sm:gap-4">
-          {filteredAndSortedShows.map((show) => (
-            <KellysShowCard
-              key={show.id}
-              show={show}
-              onOpenDetails={setSelectedShow}
-            />
-          ))}
+        /* Populated TVmaze Tracker Card Grid */
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {filteredAndSortedShows.map((show, idx) => {
+            const bounds = tierBoundsById.get(show.id) ?? {
+              canMoveTop: idx > 0,
+              canMoveUp: idx > 0,
+              canMoveDown: idx < filteredAndSortedShows.length - 1,
+            };
+            const showEpisodes = episodesByShowId[show.id] ?? null;
+
+            return (
+              <KellysShowCard
+                key={show.id}
+                show={show}
+                positionIndex={idx + 1}
+                canMoveTop={bounds.canMoveTop}
+                canMoveUp={bounds.canMoveUp}
+                canMoveDown={bounds.canMoveDown}
+                isSelected={selectedIds.has(show.id)}
+                isHighlighted={highlightedShowId === show.id}
+                episodes={showEpisodes}
+                isLoadingEpisodes={loadingEpisodeIds.has(show.id)}
+                availableFolders={availableFolders}
+                availableViewers={availableViewers}
+                onToggleSelect={handleToggleSelect}
+                onTogglePin={onTogglePin}
+                onOpenDetails={handleOpenDetails}
+                onSelectProgress={onSelectProgress}
+                onIncrementEpisode={(id) =>
+                  onIncrementEpisode(id, episodesByShowId[id])
+                }
+                onToggleWatchStatus={(id) =>
+                  onToggleWatchStatus(id, episodesByShowId[id])
+                }
+                onMoveToTop={handleReorderToTop}
+                onMoveStep={handleReorderStep}
+                onUpdateViewers={onUpdateViewers}
+                onUpdateFolder={onUpdateFolder}
+                onDelete={onDeleteShow}
+                onRequestEpisodes={(id) => void requestShowEpisodes(id)}
+              />
+            );
+          })}
         </div>
       )}
 
-      {/* Details & Trailer Modal */}
+      {/* Details, Trailer & Seasons Breakdown Modal */}
       <KellysShowDetailsModal
         show={selectedShow}
-        onClose={() => setSelectedShow(null)}
+        initialTab={modalInitialTab}
+        episodes={
+          selectedShow ? episodesByShowId[selectedShow.id] ?? null : null
+        }
+        isLoadingEpisodes={
+          selectedShow ? loadingEpisodeIds.has(selectedShow.id) : false
+        }
+        onSelectProgress={onSelectProgress}
+        onClose={() => setSelectedShowId(null)}
       />
     </div>
   );

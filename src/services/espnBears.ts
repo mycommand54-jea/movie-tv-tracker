@@ -1,19 +1,30 @@
-import type { BearsGame, BearsGameLocation } from '../types/movie';
+import type {
+  BearsGame,
+  BearsGameLocation,
+  BearsGameStatus,
+} from '../types/movie';
 import { DEFAULT_BEARS_GAMES } from '../utils/calendarDates';
 
 export const ESPN_BEARS_SCHEDULE_BASE_URL =
   'https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/chi/schedule';
 
-export const ESPN_BEARS_CACHE_KEY = 'reeltrack_espn_bears_schedule_v1';
+export const ESPN_BEARS_CACHE_KEY = 'reeltrack_espn_bears_schedule_v2';
 
 interface EspnBearsCachePayload {
   fetchedAt: string;
   games: BearsGame[];
 }
 
+interface EspnScoreValue {
+  value?: number;
+  displayValue?: string;
+}
+
 interface EspnCompetitor {
   id?: string;
   homeAway?: string;
+  winner?: boolean;
+  score?: EspnScoreValue | string | number;
   team?: {
     id?: string;
     abbreviation?: string;
@@ -31,6 +42,8 @@ interface EspnCompetition {
   competitors?: EspnCompetitor[];
   status?: {
     type?: {
+      state?: string; // 'pre' | 'in' | 'post'
+      completed?: boolean;
       shortDetail?: string;
       detail?: string;
     };
@@ -83,6 +96,27 @@ function extractYmdFromParts(
   return `${year}-${month}-${day}`;
 }
 
+function extractNumericScore(
+  raw: EspnScoreValue | string | number | undefined
+): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw);
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw.trim());
+    return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
+  }
+  if (typeof raw === 'object') {
+    if (typeof raw.value === 'number' && Number.isFinite(raw.value)) {
+      return Math.trunc(raw.value);
+    }
+    if (typeof raw.displayValue === 'string' && raw.displayValue.trim() !== '') {
+      const parsed = Number(raw.displayValue.trim());
+      return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
+    }
+  }
+  return null;
+}
+
 /**
  * Converts an ESPN ISO UTC event timestamp into a US Central Time (`America/Chicago`)
  * calendar date (`YYYY-MM-DD`) and formatted kickoff time (`12:00 PM`, `7:20 PM`, or `TBD`).
@@ -132,7 +166,7 @@ export function parseEspnCentralDateTime(
 
 function parseEspnScheduleEvents(
   payload: unknown,
-  fallbackSeasonType: 'reg' | 'post'
+  fallbackSeasonType: 'pre' | 'reg' | 'post'
 ): BearsGame[] {
   if (!payload || typeof payload !== 'object') return [];
   const events = (payload as EspnScheduleResponse).events;
@@ -188,15 +222,48 @@ function parseEspnScheduleEvents(
     );
     if (!parsedDateTime) continue;
 
+    const rawState = (comp?.status?.type?.state ?? '').toLowerCase();
+    const isCompleted =
+      rawState === 'post' || Boolean(comp?.status?.type?.completed);
+    const isLive = rawState === 'in';
+
+    const bearsScore = extractNumericScore(bearsComp.score);
+    const oppScore = extractNumericScore(oppComp?.score);
+
+    let status: BearsGameStatus = 'upcoming';
+    let score: string | undefined;
+
+    if (isCompleted && bearsScore !== null && oppScore !== null) {
+      status = 'final';
+      const outcome =
+        bearsScore > oppScore
+          ? 'W'
+          : bearsScore < oppScore
+            ? 'L'
+            : bearsComp.winner
+              ? 'W'
+              : oppComp?.winner
+                ? 'L'
+                : 'T';
+      score = `${outcome} ${bearsScore}-${oppScore}`;
+    } else if (isLive && bearsScore !== null && oppScore !== null) {
+      status = 'live';
+      score = `LIVE ${bearsScore}-${oppScore}`;
+    }
+
     const espnEventId = String(ev.id ?? comp?.id ?? '').trim();
     const id = espnEventId
       ? `espn-${espnEventId}`
       : `espn-${parsedDateTime.date}-${opponent.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 
-    const seasonType: 'reg' | 'post' =
-      ev.seasonType?.type === 3 || fallbackSeasonType === 'post'
-        ? 'post'
-        : 'reg';
+    const seasonType: 'pre' | 'reg' | 'post' =
+      ev.seasonType?.type === 1
+        ? 'pre'
+        : ev.seasonType?.type === 3
+          ? 'post'
+          : ev.seasonType?.type === 2
+            ? 'reg'
+            : fallbackSeasonType;
 
     games.push({
       id,
@@ -205,6 +272,8 @@ function parseEspnScheduleEvents(
       opponent,
       location,
       kickoffTime: parsedDateTime.kickoffTime,
+      ...(score ? { score } : {}),
+      status,
       createdAt: now,
       source: 'espn',
       seasonType,
@@ -215,9 +284,9 @@ function parseEspnScheduleEvents(
 }
 
 /**
- * Fetches live Chicago Bears regular-season and playoff schedules from ESPN's public
- * NFL team schedule API across the current NFL season and next NFL season, caching
- * the normalized games in `localStorage` for instant loads and offline resilience.
+ * Fetches live Chicago Bears preseason, regular-season, and playoff schedules & scores
+ * from ESPN's public NFL team schedule API across the active NFL season and next NFL season,
+ * caching the normalized games in `localStorage` for instant loads and offline resilience.
  */
 export async function fetchEspnBearsSchedule(
   signal?: AbortSignal
@@ -225,10 +294,11 @@ export async function fetchEspnBearsSchedule(
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1; // 1-12
-  // NFL seasons span Sept (year N) through Feb (year N+1)
+  // NFL seasons span Aug/Sept (year N) through Feb (year N+1)
   const activeNflSeason = currentMonth <= 2 ? currentYear - 1 : currentYear;
 
-  const queries: Array<{ season: number; seasontype: 2 | 3 }> = [
+  const queries: Array<{ season: number; seasontype: 1 | 2 | 3 }> = [
+    { season: activeNflSeason, seasontype: 1 },
     { season: activeNflSeason, seasontype: 2 },
     { season: activeNflSeason, seasontype: 3 },
     { season: activeNflSeason + 1, seasontype: 2 },
@@ -243,7 +313,9 @@ export async function fetchEspnBearsSchedule(
         throw new Error(`ESPN API returned ${res.status}`);
       }
       const data: unknown = await res.json();
-      return parseEspnScheduleEvents(data, seasontype === 3 ? 'post' : 'reg');
+      const fallbackType =
+        seasontype === 1 ? 'pre' : seasontype === 3 ? 'post' : 'reg';
+      return parseEspnScheduleEvents(data, fallbackType);
     })
   );
 
@@ -324,38 +396,59 @@ function makeDateOpponentKey(date: string, opponent: string): string {
 
 /**
  * Checks if a legacy stored `BearsGame` entry (saved before live ESPN sync existed)
- * is an unmodified copy of one of the 5 built-in fallback games.
+ * is an unmodified copy of one of the built-in fallback games.
  */
 export function isUnmodifiedDefaultBearsGame(game: BearsGame): boolean {
-  if (game.deleted || game.source === 'custom') return false;
+  if (
+    game.deleted ||
+    game.source === 'custom' ||
+    typeof game.watched === 'boolean'
+  ) {
+    return false;
+  }
   return DEFAULT_BEARS_GAMES.some(
     (def) =>
       def.id === game.id &&
       def.date === game.date &&
       def.opponent.toLowerCase() === game.opponent.trim().toLowerCase() &&
-      def.location === game.location &&
-      def.kickoffTime.trim() === game.kickoffTime.trim()
+      def.location === game.location
   );
 }
 
 /**
  * Merges three layers cleanly into the final sorted list of visible Chicago Bears games:
- * 1. Live ESPN schedule games (from API or offline localStorage cache)
- * 2. Built-in 2026–2027 fallback games (included for any date/matchup not already covered by ESPN)
+ * 1. Live ESPN schedule & score games (from API or offline localStorage cache)
+ * 2. Full built-in 2026–2027 season fallback games (preseason, 10-2 regular season, upcoming)
  * 3. User custom games, edits, and deletions (`userOverrides` persisted in localStorage & Google Sheets)
  *
- * User edits override matching ESPN/fallback games, user deletions suppress them persistently
- * across reloads and devices, and unmodified legacy fallback copies never duplicate ESPN games.
+ * If ESPN returns `TBD` for a future flex game (such as Week 18) while the built-in schedule
+ * specifies a kickoff time (e.g. `12:00 PM`) and no score exists yet, the concrete built-in
+ * kickoff time is preserved until ESPN publishes a confirmed time or live/final score.
  */
 export function mergeBearsGames(
   espnGames: BearsGame[],
   userOverrides: BearsGame[]
 ): BearsGame[] {
+  const fallbackByDate = new Map<string, BearsGame>(
+    DEFAULT_BEARS_GAMES.map((g) => [g.date, g])
+  );
+
   // Step 1: Build base schedule from live ESPN games + any uncovered built-in fallback games
-  const baseGames: BearsGame[] = espnGames.map((g) => ({
-    ...g,
-    source: 'espn',
-  }));
+  const baseGames: BearsGame[] = espnGames.map((g) => {
+    const fb = fallbackByDate.get(g.date);
+    const shouldKeepFallbackTime =
+      !g.score &&
+      g.kickoffTime.trim().toUpperCase() === 'TBD' &&
+      fb &&
+      fb.kickoffTime.trim().toUpperCase() !== 'TBD';
+
+    return {
+      ...g,
+      kickoffTime: shouldKeepFallbackTime ? fb.kickoffTime : g.kickoffTime,
+      source: 'espn',
+    };
+  });
+
   const espnKeySet = new Set<string>(
     baseGames.map((g) => makeDateOpponentKey(g.date, g.opponent))
   );
@@ -398,10 +491,20 @@ export function mergeBearsGames(
     if (matchedOverride) {
       consumedOverrideIds.add(matchedOverride.id);
       if (!matchedOverride.deleted) {
-        result.push({
-          ...matchedOverride,
-          source: matchedOverride.source ?? 'custom',
-        });
+        if (matchedOverride.source === 'custom') {
+          result.push({
+            ...matchedOverride,
+            source: 'custom',
+          });
+        } else {
+          // Lightweight override (e.g. watched/skipped toggle): keep live ESPN score & time fresh
+          result.push({
+            ...base,
+            ...(typeof matchedOverride.watched === 'boolean'
+              ? { watched: matchedOverride.watched }
+              : {}),
+          });
+        }
       }
     } else {
       result.push(base);

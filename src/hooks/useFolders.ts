@@ -33,11 +33,19 @@ import {
   buildScheduledShowSlot,
   computeNextEpisodeForShowInDay,
   DEFAULT_BEARS_GAMES,
+  DEFAULT_CALENDAR_BIRTHDAYS,
+  isBearsGameCountedAsWatched,
+  normalizeBirthdayMatchKey,
 } from '../utils/calendarDates';
+import {
+  buildMajorCrimesBackfillPlan,
+  type MajorCrimesBackfillResult,
+} from '../utils/majorCrimesBackfill';
 import type {
   BearsGame,
   BearsGameLocation,
   CalendarBirthday,
+  CalendarDayMode,
   CalendarSyncState,
   EnrichedMovie,
   FolderAccent,
@@ -75,6 +83,41 @@ export interface BulkMoveUndoData {
   addedTargetKeys: string[];
 }
 
+export interface MoveCalendarItemResult {
+  ok: boolean;
+  reason?:
+    | 'same_date'
+    | 'invalid_date'
+    | 'not_found'
+    | 'duplicate'
+    | 'target_full';
+  title?: string;
+  fromDateKey: string;
+  toDateKey: string;
+}
+
+function deriveCalendarDayMode(
+  slots: Array<ScheduledMovieSlot | null>,
+  showSlots: Array<ScheduledShowSlot | null>
+): CalendarDayMode | undefined {
+  const hasMovies = slots.some(Boolean);
+  const hasShows = showSlots.some(Boolean);
+  if (hasMovies && hasShows) return 'mixed';
+  if (hasShows) return 'shows';
+  if (hasMovies) return 'movies';
+  return undefined;
+}
+
+function findFirstOpenCalendarSlot(
+  slots: Array<ScheduledMovieSlot | null>,
+  showSlots: Array<ScheduledShowSlot | null>
+): number {
+  for (let i = 0; i < 3; i++) {
+    if (!slots[i] && !showSlots[i]) return i;
+  }
+  return -1;
+}
+
 function getTodayISO(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -97,6 +140,7 @@ export function useFolders() {
     loadSheetsWebAppUrl()
   );
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [hasCompletedInitialPull, setHasCompletedInitialPull] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -301,8 +345,12 @@ export function useFolders() {
 
   // Auto-pull immediately when the app opens
   useEffect(() => {
-    void pullFromSheet();
+    let active = true;
+    void pullFromSheet().finally(() => {
+      if (active) setHasCompletedInitialPull(true);
+    });
     return () => {
+      active = false;
       if (pushTimerRef.current !== null) {
         window.clearTimeout(pushTimerRef.current);
       }
@@ -1995,7 +2043,7 @@ export function useFolders() {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '');
     a.href = url;
-    a.download = `reeltrack-${safeName || 'folder'}.csv`;
+    a.download = `movie-and-tv-tracker-${safeName || 'folder'}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -2045,7 +2093,8 @@ export function useFolders() {
   };
 
   /**
-   * Assigns a movie to a specific slot (0, 1, or 2) on `dateKey` (YYYY-MM-DD).
+   * Assigns a movie to a specific slot (0, 1, or 2) on `dateKey` (YYYY-MM-DD),
+   * preserving any TV show episodes scheduled in the other slots on the same day.
    */
   const setCalendarSlot = useCallback(
     (
@@ -2063,10 +2112,16 @@ export function useFolders() {
 
       mutateCalendar((prev) => {
         const existingPlan = prev.scheduledDates[dateKey];
-        const nextSlots: Array<ScheduledMovieSlot | null> = existingPlan
-          ? [...existingPlan.slots]
-          : [null, null, null];
-        while (nextSlots.length < 3) nextSlots.push(null);
+        const nextSlots: Array<ScheduledMovieSlot | null> = [
+          existingPlan?.slots[0] ?? null,
+          existingPlan?.slots[1] ?? null,
+          existingPlan?.slots[2] ?? null,
+        ];
+        const nextShowSlots: Array<ScheduledShowSlot | null> = [
+          existingPlan?.showSlots?.[0] ?? null,
+          existingPlan?.showSlots?.[1] ?? null,
+          existingPlan?.showSlots?.[2] ?? null,
+        ];
 
         // If this movie is already in another slot on the same day, clear the duplicate slot
         for (let i = 0; i < 3; i++) {
@@ -2075,6 +2130,8 @@ export function useFolders() {
           }
         }
 
+        // Replace only this slot index (clears any TV show previously in this exact slot)
+        nextShowSlots[slotIndex] = null;
         nextSlots[slotIndex] = buildScheduledSlot(
           movie,
           sourceFolderId,
@@ -2082,14 +2139,16 @@ export function useFolders() {
           watchedEntry?.watchedDate || undefined
         );
 
+        const hasAnyShows = nextShowSlots.some(Boolean);
         return {
           ...prev,
           scheduledDates: {
             ...prev.scheduledDates,
             [dateKey]: {
               date: dateKey,
-              mode: 'movies',
-              slots: nextSlots.slice(0, 3),
+              mode: deriveCalendarDayMode(nextSlots, nextShowSlots),
+              slots: nextSlots,
+              showSlots: hasAnyShows ? nextShowSlots : undefined,
               updatedAt: now,
             },
           },
@@ -2100,7 +2159,8 @@ export function useFolders() {
   );
 
   /**
-   * Clears a single movie slot (0, 1, or 2) on `dateKey` and syncs immediately.
+   * Clears a single movie slot (0, 1, or 2) on `dateKey` while preserving any
+   * TV shows in the other slots, and syncs immediately.
    */
   const clearCalendarSlot = useCallback(
     (dateKey: string, slotIndex: number) => {
@@ -2118,21 +2178,23 @@ export function useFolders() {
           ];
           nextSlots[slotIndex] = null;
 
+          const existingShowSlots: Array<ScheduledShowSlot | null> = [
+            existingPlan.showSlots?.[0] ?? null,
+            existingPlan.showSlots?.[1] ?? null,
+            existingPlan.showSlots?.[2] ?? null,
+          ];
+          const hasAnyMovies = nextSlots.some(Boolean);
+          const hasAnyShows = existingShowSlots.some(Boolean);
+
           const nextScheduled = { ...prev.scheduledDates };
-          if (!nextSlots.some(Boolean) && existingPlan.mode !== 'movies') {
+          if (!hasAnyMovies && !hasAnyShows) {
             delete nextScheduled[dateKey];
-          } else if (!nextSlots.some(Boolean)) {
-            nextScheduled[dateKey] = {
-              date: dateKey,
-              mode: 'movies',
-              slots: [null, null, null],
-              updatedAt: now,
-            };
           } else {
             nextScheduled[dateKey] = {
               date: dateKey,
-              mode: existingPlan.mode,
+              mode: deriveCalendarDayMode(nextSlots, existingShowSlots),
               slots: nextSlots,
+              showSlots: hasAnyShows ? existingShowSlots : undefined,
               updatedAt: now,
             };
           }
@@ -2149,7 +2211,7 @@ export function useFolders() {
   );
 
   /**
-   * Clears all 3 slots for `dateKey` (and resets any custom override) and syncs immediately.
+   * Clears all 3 slots for `dateKey` (movies and TV shows) and syncs immediately.
    */
   const clearCalendarDay = useCallback(
     (dateKey: string) => {
@@ -2170,7 +2232,8 @@ export function useFolders() {
   );
 
   /**
-   * Manually sets a single TV show slot (0, 1, or 2) on a non-movie calendar day.
+   * Manually sets a single TV show slot (0, 1, or 2) on any calendar day,
+   * preserving any movies scheduled in the other slots on the same date.
    * Allows scheduling the same TV show multiple times on the same date (up to 3 slots),
    * assigning a unique `slotId` and automatically incrementing the episode number (+1)
    * when that show already exists in another slot on the same date.
@@ -2183,6 +2246,11 @@ export function useFolders() {
       mutateCalendar(
         (prev) => {
           const existingPlan = prev.scheduledDates[dateKey];
+          const nextSlots: Array<ScheduledMovieSlot | null> = [
+            existingPlan?.slots[0] ?? null,
+            existingPlan?.slots[1] ?? null,
+            existingPlan?.slots[2] ?? null,
+          ];
           const nextShowSlots: Array<ScheduledShowSlot | null> = [
             existingPlan?.showSlots?.[0] ?? null,
             existingPlan?.showSlots?.[1] ?? null,
@@ -2198,6 +2266,8 @@ export function useFolders() {
             .toString(36)
             .slice(2, 6)}`;
 
+          // Replace only this slot index (clears any movie previously in this exact slot)
+          nextSlots[slotIndex] = null;
           nextShowSlots[slotIndex] = buildScheduledShowSlot(show, {
             slotId: uniqueSlotId,
             season,
@@ -2211,8 +2281,8 @@ export function useFolders() {
               ...prev.scheduledDates,
               [dateKey]: {
                 date: dateKey,
-                mode: 'shows',
-                slots: [null, null, null],
+                mode: deriveCalendarDayMode(nextSlots, nextShowSlots),
+                slots: nextSlots,
                 showSlots: nextShowSlots,
                 updatedAt: now,
               },
@@ -2367,15 +2437,22 @@ export function useFolders() {
           ];
           nextShowSlots[slotIndex] = null;
 
+          const existingMovieSlots: Array<ScheduledMovieSlot | null> = [
+            existingPlan.slots[0] ?? null,
+            existingPlan.slots[1] ?? null,
+            existingPlan.slots[2] ?? null,
+          ];
           const hasAnyShows = nextShowSlots.some(Boolean);
-          const hasAnyMovies = existingPlan.slots.some(Boolean);
+          const hasAnyMovies = existingMovieSlots.some(Boolean);
           const nextScheduled = { ...prev.scheduledDates };
 
-          if (!hasAnyShows && !hasAnyMovies && existingPlan.mode !== 'movies') {
+          if (!hasAnyShows && !hasAnyMovies) {
             delete nextScheduled[dateKey];
           } else {
             nextScheduled[dateKey] = {
-              ...existingPlan,
+              date: dateKey,
+              mode: deriveCalendarDayMode(existingMovieSlots, nextShowSlots),
+              slots: existingMovieSlots,
               showSlots: hasAnyShows ? nextShowSlots : undefined,
               updatedAt: now,
             };
@@ -2393,53 +2470,276 @@ export function useFolders() {
   );
 
   /**
-   * Switches a regular weekday to a 3-Movie Marathon (clearing any custom shows)
-   * and syncs immediately.
+   * Atomically moves a scheduled movie or TV show from one calendar date to another,
+   * supporting mixed movie + TV show days on both source and target dates.
+   * Saves immediately to localStorage and triggers an immediate Google Sheets push.
    */
-  const switchCalendarDayToMovies = useCallback(
-    (dateKey: string) => {
+  const moveCalendarItem = useCallback(
+    (
+      kind: 'movie' | 'show',
+      fromDateKey: string,
+      fromSlotIndex: number,
+      toDateKey: string
+    ): MoveCalendarItemResult => {
+      const targetDate = toDateKey.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        return {
+          ok: false,
+          reason: 'invalid_date',
+          fromDateKey,
+          toDateKey: targetDate,
+        };
+      }
+      if (fromDateKey === targetDate) {
+        return {
+          ok: false,
+          reason: 'same_date',
+          fromDateKey,
+          toDateKey: targetDate,
+        };
+      }
+      if (fromSlotIndex < 0 || fromSlotIndex > 2) {
+        return {
+          ok: false,
+          reason: 'not_found',
+          fromDateKey,
+          toDateKey: targetDate,
+        };
+      }
+
+      const currentState = calendarRef.current;
+      const sourcePlan = currentState.scheduledDates[fromDateKey];
+      const targetPlan = currentState.scheduledDates[targetDate] ?? null;
+
+      const targetSlots: Array<ScheduledMovieSlot | null> = [
+        targetPlan?.slots[0] ?? null,
+        targetPlan?.slots[1] ?? null,
+        targetPlan?.slots[2] ?? null,
+      ];
+      const targetShows: Array<ScheduledShowSlot | null> = [
+        targetPlan?.showSlots?.[0] ?? null,
+        targetPlan?.showSlots?.[1] ?? null,
+        targetPlan?.showSlots?.[2] ?? null,
+      ];
+
+      if (kind === 'movie') {
+        const movedMovie = sourcePlan?.slots[fromSlotIndex] ?? null;
+        if (!sourcePlan || !movedMovie) {
+          return {
+            ok: false,
+            reason: 'not_found',
+            fromDateKey,
+            toDateKey: targetDate,
+          };
+        }
+
+        if (targetSlots.some((s) => s?.itemKey === movedMovie.itemKey)) {
+          return {
+            ok: false,
+            reason: 'duplicate',
+            title: movedMovie.title,
+            fromDateKey,
+            toDateKey: targetDate,
+          };
+        }
+
+        const openSlotIdx = findFirstOpenCalendarSlot(targetSlots, targetShows);
+        if (openSlotIdx === -1) {
+          return {
+            ok: false,
+            reason: 'target_full',
+            title: movedMovie.title,
+            fromDateKey,
+            toDateKey: targetDate,
+          };
+        }
+
+        const now = new Date().toISOString();
+        mutateCalendar(
+          (prev) => {
+            const curSource = prev.scheduledDates[fromDateKey];
+            const curMoved = curSource?.slots[fromSlotIndex] ?? null;
+            if (!curSource || !curMoved) return prev;
+
+            const nextSourceSlots: Array<ScheduledMovieSlot | null> = [
+              curSource.slots[0] ?? null,
+              curSource.slots[1] ?? null,
+              curSource.slots[2] ?? null,
+            ];
+            const nextSourceShows: Array<ScheduledShowSlot | null> = [
+              curSource.showSlots?.[0] ?? null,
+              curSource.showSlots?.[1] ?? null,
+              curSource.showSlots?.[2] ?? null,
+            ];
+            nextSourceSlots[fromSlotIndex] = null;
+
+            const curTarget = prev.scheduledDates[targetDate];
+            const nextTargetSlots: Array<ScheduledMovieSlot | null> = [
+              curTarget?.slots[0] ?? null,
+              curTarget?.slots[1] ?? null,
+              curTarget?.slots[2] ?? null,
+            ];
+            const nextTargetShows: Array<ScheduledShowSlot | null> = [
+              curTarget?.showSlots?.[0] ?? null,
+              curTarget?.showSlots?.[1] ?? null,
+              curTarget?.showSlots?.[2] ?? null,
+            ];
+            const destIdx = findFirstOpenCalendarSlot(
+              nextTargetSlots,
+              nextTargetShows
+            );
+            if (destIdx === -1) return prev;
+            nextTargetSlots[destIdx] = { ...curMoved };
+
+            const nextScheduled = { ...prev.scheduledDates };
+            const sourceHasMovies = nextSourceSlots.some(Boolean);
+            const sourceHasShows = nextSourceShows.some(Boolean);
+            if (!sourceHasMovies && !sourceHasShows) {
+              delete nextScheduled[fromDateKey];
+            } else {
+              nextScheduled[fromDateKey] = {
+                date: fromDateKey,
+                mode: deriveCalendarDayMode(nextSourceSlots, nextSourceShows),
+                slots: nextSourceSlots,
+                showSlots: sourceHasShows ? nextSourceShows : undefined,
+                updatedAt: now,
+              };
+            }
+
+            const targetHasShows = nextTargetShows.some(Boolean);
+            nextScheduled[targetDate] = {
+              date: targetDate,
+              mode: deriveCalendarDayMode(nextTargetSlots, nextTargetShows),
+              slots: nextTargetSlots,
+              showSlots: targetHasShows ? nextTargetShows : undefined,
+              updatedAt: now,
+            };
+
+            return {
+              ...prev,
+              scheduledDates: nextScheduled,
+            };
+          },
+          { immediateSync: true }
+        );
+
+        return {
+          ok: true,
+          title: movedMovie.title,
+          fromDateKey,
+          toDateKey: targetDate,
+        };
+      }
+
+      // kind === 'show'
+      const movedShow = sourcePlan?.showSlots?.[fromSlotIndex] ?? null;
+      if (!sourcePlan || !movedShow) {
+        return {
+          ok: false,
+          reason: 'not_found',
+          fromDateKey,
+          toDateKey: targetDate,
+        };
+      }
+
+      const openShowIdx = findFirstOpenCalendarSlot(targetSlots, targetShows);
+      if (openShowIdx === -1) {
+        return {
+          ok: false,
+          reason: 'target_full',
+          title: movedShow.name,
+          fromDateKey,
+          toDateKey: targetDate,
+        };
+      }
+
       const now = new Date().toISOString();
       mutateCalendar(
         (prev) => {
-          const existing = prev.scheduledDates[dateKey];
+          const curSource = prev.scheduledDates[fromDateKey];
+          const curMoved = curSource?.showSlots?.[fromSlotIndex] ?? null;
+          if (!curSource || !curMoved) return prev;
+
+          const nextSourceSlots: Array<ScheduledMovieSlot | null> = [
+            curSource.slots[0] ?? null,
+            curSource.slots[1] ?? null,
+            curSource.slots[2] ?? null,
+          ];
+          const nextSourceShows: Array<ScheduledShowSlot | null> = [
+            curSource.showSlots?.[0] ?? null,
+            curSource.showSlots?.[1] ?? null,
+            curSource.showSlots?.[2] ?? null,
+          ];
+          nextSourceShows[fromSlotIndex] = null;
+
+          const curTarget = prev.scheduledDates[targetDate];
+          const nextTargetSlots: Array<ScheduledMovieSlot | null> = [
+            curTarget?.slots[0] ?? null,
+            curTarget?.slots[1] ?? null,
+            curTarget?.slots[2] ?? null,
+          ];
+          const nextTargetShows: Array<ScheduledShowSlot | null> = [
+            curTarget?.showSlots?.[0] ?? null,
+            curTarget?.showSlots?.[1] ?? null,
+            curTarget?.showSlots?.[2] ?? null,
+          ];
+          const destIdx = findFirstOpenCalendarSlot(
+            nextTargetSlots,
+            nextTargetShows
+          );
+          if (destIdx === -1) return prev;
+
+          nextTargetShows[destIdx] = {
+            ...curMoved,
+            slotId: `${targetDate}-slot${destIdx}-${Date.now().toString(36)}-${Math.random()
+              .toString(36)
+              .slice(2, 6)}`,
+          };
+
+          const nextScheduled = { ...prev.scheduledDates };
+          const sourceHasMovies = nextSourceSlots.some(Boolean);
+          const sourceHasShows = nextSourceShows.some(Boolean);
+          if (!sourceHasMovies && !sourceHasShows) {
+            delete nextScheduled[fromDateKey];
+          } else {
+            nextScheduled[fromDateKey] = {
+              date: fromDateKey,
+              mode: deriveCalendarDayMode(nextSourceSlots, nextSourceShows),
+              slots: nextSourceSlots,
+              showSlots: sourceHasShows ? nextSourceShows : undefined,
+              updatedAt: now,
+            };
+          }
+
+          nextScheduled[targetDate] = {
+            date: targetDate,
+            mode: deriveCalendarDayMode(nextTargetSlots, nextTargetShows),
+            slots: nextTargetSlots,
+            showSlots: nextTargetShows,
+            updatedAt: now,
+          };
+
           return {
             ...prev,
-            scheduledDates: {
-              ...prev.scheduledDates,
-              [dateKey]: {
-                date: dateKey,
-                mode: 'movies',
-                slots: existing
-                  ? [
-                      existing.slots[0] ?? null,
-                      existing.slots[1] ?? null,
-                      existing.slots[2] ?? null,
-                    ]
-                  : [null, null, null],
-                updatedAt: now,
-              },
-            },
+            scheduledDates: nextScheduled,
           };
         },
         { immediateSync: true }
       );
+
+      return {
+        ok: true,
+        title: movedShow.name,
+        fromDateKey,
+        toDateKey: targetDate,
+      };
     },
     [mutateCalendar]
   );
 
   /**
-   * Switches a regular weekday back from Movie Marathon mode to TV Show Day mode
-   * (leaving it cleanly empty for manual TV show selection) and syncs immediately.
-   */
-  const switchCalendarDayToShows = useCallback(
-    (dateKey: string) => {
-      clearCalendarDay(dateKey);
-    },
-    [clearCalendarDay]
-  );
-
-  /**
-   * Fills any open slots (up to 3 total) on `dateKey` with the provided movie picks in one atomic save.
+   * Fills any open slots (where neither a movie nor a TV show is scheduled, up to 3 total)
+   * on `dateKey` with the provided movie picks in one atomic save.
    */
   const autoFillCalendarDay = useCallback(
     (
@@ -2461,6 +2761,11 @@ export function useFolders() {
           existingPlan?.slots[1] ?? null,
           existingPlan?.slots[2] ?? null,
         ];
+        const existingShowSlots: Array<ScheduledShowSlot | null> = [
+          existingPlan?.showSlots?.[0] ?? null,
+          existingPlan?.showSlots?.[1] ?? null,
+          existingPlan?.showSlots?.[2] ?? null,
+        ];
         const existingKeys = new Set(
           nextSlots
             .filter((s): s is ScheduledMovieSlot => Boolean(s))
@@ -2469,7 +2774,7 @@ export function useFolders() {
 
         let pickIdx = 0;
         for (let slotIdx = 0; slotIdx < 3 && pickIdx < picks.length; slotIdx++) {
-          if (nextSlots[slotIdx]) continue;
+          if (nextSlots[slotIdx] || existingShowSlots[slotIdx]) continue;
           while (
             pickIdx < picks.length &&
             existingKeys.has(picks[pickIdx].movie.itemKey)
@@ -2490,14 +2795,16 @@ export function useFolders() {
 
         if (filledCount === 0) return prev;
 
+        const hasAnyShows = existingShowSlots.some(Boolean);
         return {
           ...prev,
           scheduledDates: {
             ...prev.scheduledDates,
             [dateKey]: {
               date: dateKey,
-              mode: 'movies',
+              mode: deriveCalendarDayMode(nextSlots, existingShowSlots),
               slots: nextSlots,
+              showSlots: hasAnyShows ? existingShowSlots : undefined,
               updatedAt: now,
             },
           },
@@ -2505,6 +2812,51 @@ export function useFolders() {
       });
 
       return filledCount;
+    },
+    [mutateCalendar]
+  );
+
+  /**
+   * One-click Major Crimes history backfill:
+   * Populates all 105 episodes (S1 E1–S6 E13) across eligible non-restricted nights,
+   * marks every Major Crimes episode watched (45m each), saves to localStorage,
+   * and triggers immediate Google Sheets sync.
+   */
+  const backfillMajorCrimesHistory = useCallback(
+    (
+      activeShows: TvmazeShow[],
+      allBearsGames: BearsGame[]
+    ): MajorCrimesBackfillResult => {
+      const current = calendarRef.current;
+      const planResult = buildMajorCrimesBackfillPlan({
+        scheduledDates: current.scheduledDates,
+        birthdays: current.birthdays,
+        bearsGames: allBearsGames,
+        activeShows,
+      });
+
+      if (
+        planResult.addedEpisodesCount > 0 ||
+        planResult.markedExistingWatchedCount > 0
+      ) {
+        mutateCalendar(
+          (prev) => {
+            const latestPlan = buildMajorCrimesBackfillPlan({
+              scheduledDates: prev.scheduledDates,
+              birthdays: prev.birthdays,
+              bearsGames: allBearsGames,
+              activeShows,
+            });
+            return {
+              ...prev,
+              scheduledDates: latestPlan.nextScheduledDates,
+            };
+          },
+          { immediateSync: true }
+        );
+      }
+
+      return planResult;
     },
     [mutateCalendar]
   );
@@ -2678,26 +3030,51 @@ export function useFolders() {
   );
 
   /**
-   * Adds a recurring annual birthday / special event and syncs immediately.
+   * Adds a recurring annual birthday / special event (with optional startYear) and syncs immediately.
    */
   const addBirthday = useCallback(
-    (name: string, month: number, day: number): CalendarBirthday | null => {
+    (
+      name: string,
+      month: number,
+      day: number,
+      startYear?: number
+    ): CalendarBirthday | null => {
       const trimmed = name.trim();
       const safeMonth = Math.min(12, Math.max(1, Math.trunc(month)));
       const safeDay = Math.min(31, Math.max(1, Math.trunc(day)));
       if (!trimmed) return null;
+
+      const safeStartYear =
+        typeof startYear === 'number' &&
+        Number.isFinite(startYear) &&
+        Math.trunc(startYear) >= 1800 &&
+        Math.trunc(startYear) <= 2200
+          ? Math.trunc(startYear)
+          : undefined;
 
       const created: CalendarBirthday = {
         id: `bday-${safeMonth}-${safeDay}-${Date.now().toString(36)}`,
         name: trimmed,
         month: safeMonth,
         day: safeDay,
+        ...(typeof safeStartYear === 'number'
+          ? { startYear: safeStartYear }
+          : {}),
         createdAt: new Date().toISOString(),
       };
 
       mutateCalendar(
         (prev) => {
-          const nextBirthdays = [...prev.birthdays, created].sort(
+          const createdKey = normalizeBirthdayMatchKey(
+            created.name,
+            created.month,
+            created.day
+          );
+          const filtered = prev.birthdays.filter(
+            (b) =>
+              normalizeBirthdayMatchKey(b.name, b.month, b.day) !== createdKey
+          );
+          const nextBirthdays = [...filtered, created].sort(
             (a, b) =>
               a.month - b.month ||
               a.day - b.day ||
@@ -2715,6 +3092,142 @@ export function useFolders() {
     },
     [mutateCalendar]
   );
+
+  /**
+   * Updates an existing recurring annual birthday / special event and syncs immediately.
+   */
+  const updateBirthday = useCallback(
+    (
+      birthdayId: string,
+      updates: {
+        name: string;
+        month: number;
+        day: number;
+        startYear?: number;
+      }
+    ): CalendarBirthday | null => {
+      const existing =
+        calendarRef.current.birthdays.find((b) => b.id === birthdayId) ?? null;
+      const trimmed = updates.name.trim();
+      if (!existing || !trimmed) return null;
+
+      const safeMonth = Math.min(12, Math.max(1, Math.trunc(updates.month)));
+      const safeDay = Math.min(31, Math.max(1, Math.trunc(updates.day)));
+      const safeStartYear =
+        typeof updates.startYear === 'number' &&
+        Number.isFinite(updates.startYear) &&
+        Math.trunc(updates.startYear) >= 1800 &&
+        Math.trunc(updates.startYear) <= 2200
+          ? Math.trunc(updates.startYear)
+          : undefined;
+
+      const updated: CalendarBirthday = {
+        id: existing.id,
+        name: trimmed,
+        month: safeMonth,
+        day: safeDay,
+        ...(typeof safeStartYear === 'number'
+          ? { startYear: safeStartYear }
+          : {}),
+        createdAt: existing.createdAt,
+      };
+
+      mutateCalendar(
+        (prev) => {
+          const nextBirthdays = prev.birthdays
+            .map((b) => (b.id === birthdayId ? updated : b))
+            .sort(
+              (a, b) =>
+                a.month - b.month ||
+                a.day - b.day ||
+                a.name.localeCompare(b.name)
+            );
+          return {
+            ...prev,
+            birthdays: nextBirthdays,
+          };
+        },
+        { immediateSync: true }
+      );
+
+      return updated;
+    },
+    [mutateCalendar]
+  );
+
+  /**
+   * One-time pre-population of default recurring birthdays & memorial dates.
+   * Deduplicates by id and normalized title+date, upgrades missing startYear on matching entries,
+   * and syncs immediately to Google Sheets only if entries were added or updated.
+   */
+  const seedDefaultBirthdays = useCallback((): number => {
+    const existing = calendarRef.current.birthdays;
+    let changedCount = 0;
+    const now = new Date().toISOString();
+
+    const nextList: CalendarBirthday[] = existing.map((b) => ({ ...b }));
+    const indexById = new Map<string, number>();
+    const indexByMatchKey = new Map<string, number>();
+
+    nextList.forEach((b, idx) => {
+      indexById.set(b.id, idx);
+      indexByMatchKey.set(
+        normalizeBirthdayMatchKey(b.name, b.month, b.day),
+        idx
+      );
+    });
+
+    for (const seed of DEFAULT_CALENDAR_BIRTHDAYS) {
+      const seedKey = normalizeBirthdayMatchKey(
+        seed.name,
+        seed.month,
+        seed.day
+      );
+      const existingIdx =
+        indexById.get(seed.id) ?? indexByMatchKey.get(seedKey);
+
+      if (existingIdx !== undefined) {
+        const current = nextList[existingIdx];
+        if (typeof current.startYear !== 'number') {
+          nextList[existingIdx] = {
+            ...current,
+            startYear: seed.startYear,
+          };
+          changedCount += 1;
+        }
+      } else {
+        const newEntry: CalendarBirthday = {
+          id: seed.id,
+          name: seed.name,
+          month: seed.month,
+          day: seed.day,
+          startYear: seed.startYear,
+          createdAt: now,
+        };
+        const newIdx = nextList.length;
+        nextList.push(newEntry);
+        indexById.set(newEntry.id, newIdx);
+        indexByMatchKey.set(seedKey, newIdx);
+        changedCount += 1;
+      }
+    }
+
+    if (changedCount > 0) {
+      nextList.sort(
+        (a, b) =>
+          a.month - b.month || a.day - b.day || a.name.localeCompare(b.name)
+      );
+      mutateCalendar(
+        (prev) => ({
+          ...prev,
+          birthdays: nextList,
+        }),
+        { immediateSync: true }
+      );
+    }
+
+    return changedCount;
+  }, [mutateCalendar]);
 
   /**
    * Deletes a recurring annual birthday immediately (no window.confirm) and syncs.
@@ -2746,7 +3259,8 @@ export function useFolders() {
       date: string,
       opponent: string,
       location: BearsGameLocation,
-      kickoffTime: string
+      kickoffTime: string,
+      score?: string
     ): BearsGame | null => {
       const trimmedDate = date.trim();
       const trimmedOpponent = opponent.trim();
@@ -2756,6 +3270,12 @@ export function useFolders() {
       const safeLocation: BearsGameLocation =
         location === 'away' ? 'away' : 'home';
       const safeKickoff = kickoffTime.trim() || 'TBD';
+      const trimmedScore = (score ?? '').trim();
+      const derivedStatus: BearsGame['status'] = trimmedScore
+        ? trimmedScore.toUpperCase().startsWith('LIVE')
+          ? 'live'
+          : 'final'
+        : 'upcoming';
 
       const created: BearsGame = {
         id: `bears-custom-${trimmedDate}-${Date.now().toString(36)}`,
@@ -2763,6 +3283,8 @@ export function useFolders() {
         opponent: trimmedOpponent,
         location: safeLocation,
         kickoffTime: safeKickoff,
+        ...(trimmedScore ? { score: trimmedScore } : {}),
+        status: derivedStatus,
         createdAt: new Date().toISOString(),
         source: 'custom',
       };
@@ -2800,6 +3322,7 @@ export function useFolders() {
         opponent: string;
         location: BearsGameLocation;
         kickoffTime: string;
+        score?: string;
       },
       baseGameSnapshot?: BearsGame
     ): BearsGame | null => {
@@ -2814,6 +3337,13 @@ export function useFolders() {
         return null;
       }
 
+      const trimmedScore = (updates.score ?? '').trim();
+      const derivedStatus: BearsGame['status'] = trimmedScore
+        ? trimmedScore.toUpperCase().startsWith('LIVE')
+          ? 'live'
+          : 'final'
+        : 'upcoming';
+
       const updated: BearsGame = {
         ...anchor,
         id: gameId,
@@ -2821,7 +3351,56 @@ export function useFolders() {
         opponent: trimmedOpponent,
         location: updates.location === 'away' ? 'away' : 'home',
         kickoffTime: updates.kickoffTime.trim() || 'TBD',
+        score: trimmedScore || undefined,
+        status: derivedStatus,
         source: 'custom',
+        deleted: undefined,
+      };
+
+      mutateCalendar(
+        (prev) => {
+          const hasExisting = prev.bearsGames.some((g) => g.id === gameId);
+          const nextGames = (
+            hasExisting
+              ? prev.bearsGames.map((g) => (g.id === gameId ? updated : g))
+              : [...prev.bearsGames, updated]
+          ).sort(
+            (a, b) =>
+              a.date.localeCompare(b.date) ||
+              a.kickoffTime.localeCompare(b.kickoffTime) ||
+              a.opponent.localeCompare(b.opponent)
+          );
+          return {
+            ...prev,
+            bearsGames: nextGames,
+          };
+        },
+        { immediateSync: true }
+      );
+
+      return updated;
+    },
+    [mutateCalendar]
+  );
+
+  /**
+   * Toggles whether a Chicago Bears game counts toward Football watch time
+   * (completed games default to watched; users can toggle to Skipped or back to Watched).
+   */
+  const toggleBearsGameWatched = useCallback(
+    (gameId: string, baseGameSnapshot?: BearsGame): BearsGame | null => {
+      const existing =
+        calendarRef.current.bearsGames.find((g) => g.id === gameId) ?? null;
+      const anchor = existing ?? baseGameSnapshot ?? null;
+      if (!anchor) return null;
+
+      const currentlyCounted = isBearsGameCountedAsWatched(anchor);
+      const nextWatched = !currentlyCounted;
+
+      const updated: BearsGame = {
+        ...anchor,
+        id: gameId,
+        watched: nextWatched,
         deleted: undefined,
       };
 
@@ -2952,7 +3531,7 @@ export function useFolders() {
       dismissedIdsRef.current
     );
     const backup = {
-      app: 'ReelTrack',
+      app: 'Movie and TV Tracker',
       version: 5,
       exportedAt: new Date().toISOString(),
       folders: foldersRef.current,
@@ -2969,7 +3548,7 @@ export function useFolders() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `reeltrack-backup-${getTodayISO()}.json`;
+    a.download = `movie-and-tv-tracker-backup-${getTodayISO()}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -3101,6 +3680,7 @@ export function useFolders() {
     totalSyncRowCount,
     webAppUrl,
     syncStatus,
+    hasCompletedInitialPull,
     lastSyncedAt,
     syncError,
     createFolder,
@@ -3138,14 +3718,17 @@ export function useFolders() {
     updateCalendarShowEpisode,
     toggleCalendarShowWatched,
     clearCalendarShowSlot,
-    switchCalendarDayToMovies,
-    switchCalendarDayToShows,
+    moveCalendarItem,
     autoFillCalendarDay,
+    backfillMajorCrimesHistory,
     markCalendarSlotWatched,
     addBirthday,
+    updateBirthday,
+    seedDefaultBirthdays,
     deleteBirthday,
     addBearsGame,
     updateBearsGame,
+    toggleBearsGameWatched,
     deleteBearsGame,
     dismissMovie,
     undismissMovie,

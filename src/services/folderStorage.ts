@@ -6,6 +6,7 @@ import type {
   BearsGame,
   BearsGameLocation,
   BearsGameSource,
+  BearsGameStatus,
   CalendarBirthday,
   CalendarDayMode,
   CalendarSyncState,
@@ -357,7 +358,9 @@ function ingestCalendarPlanObject(
   if (!dateKey) return;
 
   const rawMode =
-    planObj.mode === 'movies' || planObj.mode === 'shows'
+    planObj.mode === 'movies' ||
+    planObj.mode === 'shows' ||
+    planObj.mode === 'mixed'
       ? (planObj.mode as CalendarDayMode)
       : undefined;
 
@@ -387,9 +390,18 @@ function ingestCalendarPlanObject(
     const hasAnyMovieSlots = slots.some(Boolean);
     if (!hasAnyMovieSlots && !hasAnyShowSlots && rawMode !== 'movies') return;
 
+    const derivedMode: CalendarDayMode | undefined =
+      hasAnyMovieSlots && hasAnyShowSlots
+        ? 'mixed'
+        : hasAnyShowSlots
+          ? 'shows'
+          : hasAnyMovieSlots || rawMode === 'movies'
+            ? 'movies'
+            : rawMode;
+
     scheduledDates[dateKey] = {
       date: dateKey,
-      mode: rawMode ?? (hasAnyShowSlots && !hasAnyMovieSlots ? 'shows' : undefined),
+      mode: derivedMode,
       slots,
       showSlots: hasAnyShowSlots ? showSlots : undefined,
       updatedAt:
@@ -487,10 +499,26 @@ export function hydrateBearsGames(rawBearsGames: unknown): BearsGame[] {
         : undefined;
 
     const seasonType =
-      obj.seasonType === 'reg' || obj.seasonType === 'post'
+      obj.seasonType === 'pre' ||
+      obj.seasonType === 'reg' ||
+      obj.seasonType === 'post'
         ? obj.seasonType
         : undefined;
 
+    const score =
+      typeof obj.score === 'string' && obj.score.trim()
+        ? obj.score.trim()
+        : undefined;
+
+    const rawStatus =
+      typeof obj.status === 'string' ? obj.status.trim().toLowerCase() : '';
+    const status: BearsGameStatus | undefined =
+      rawStatus === 'upcoming' || rawStatus === 'live' || rawStatus === 'final'
+        ? (rawStatus as BearsGameStatus)
+        : undefined;
+
+    const watched =
+      typeof obj.watched === 'boolean' ? obj.watched : undefined;
     const deleted = Boolean(obj.deleted);
 
     games.push({
@@ -499,6 +527,8 @@ export function hydrateBearsGames(rawBearsGames: unknown): BearsGame[] {
       opponent,
       location,
       kickoffTime,
+      ...(score ? { score } : {}),
+      ...(status ? { status } : {}),
       createdAt:
         typeof obj.createdAt === 'string' && obj.createdAt.trim()
           ? obj.createdAt.trim()
@@ -506,6 +536,7 @@ export function hydrateBearsGames(rawBearsGames: unknown): BearsGame[] {
       ...(source ? { source } : {}),
       ...(espnEventId ? { espnEventId } : {}),
       ...(seasonType ? { seasonType } : {}),
+      ...(typeof watched === 'boolean' ? { watched } : {}),
       ...(deleted ? { deleted: true } : {}),
     });
   });
@@ -556,6 +587,7 @@ export function hydrateCalendarState(
 
   const birthdays: CalendarBirthday[] = [];
   const seenBirthdayIds = new Set<string>();
+  const seenBirthdayKeys = new Set<string>();
   const parsedBirthdays = parseMaybeJson(rawBirthdays);
 
   if (Array.isArray(parsedBirthdays)) {
@@ -568,18 +600,35 @@ export function hydrateCalendarState(
       const day = Math.trunc(Number(obj.day));
       if (!name || month < 1 || month > 12 || day < 1 || day > 31) return;
 
+      const rawStartYear = obj.startYear;
+      const parsedStartYear =
+        rawStartYear !== undefined &&
+        rawStartYear !== null &&
+        String(rawStartYear).trim() !== ''
+          ? Math.trunc(Number(rawStartYear))
+          : NaN;
+      const startYear =
+        Number.isFinite(parsedStartYear) &&
+        parsedStartYear >= 1800 &&
+        parsedStartYear <= 2200
+          ? parsedStartYear
+          : undefined;
+
       const id =
         typeof obj.id === 'string' && obj.id.trim()
           ? obj.id.trim()
           : `bday-${month}-${day}-${idx}`;
-      if (seenBirthdayIds.has(id)) return;
+      const dedupeKey = `${month}-${day}|${name.toLowerCase().replace(/\s+/g, ' ')}`;
+      if (seenBirthdayIds.has(id) || seenBirthdayKeys.has(dedupeKey)) return;
       seenBirthdayIds.add(id);
+      seenBirthdayKeys.add(dedupeKey);
 
       birthdays.push({
         id,
         name,
         month,
         day,
+        ...(typeof startYear === 'number' ? { startYear } : {}),
         createdAt:
           typeof obj.createdAt === 'string' && obj.createdAt.trim()
             ? obj.createdAt.trim()

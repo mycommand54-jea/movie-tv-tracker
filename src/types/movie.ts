@@ -5,10 +5,16 @@ export type AppSectionId =
   | 'holidays'
   | 'series'
   | 'calendar'
+  | 'calendar_stats'
   | 'folders'
   | 'kellys_shows';
 
-export type BrowseTabId = 'popular' | 'now_playing' | 'upcoming' | 'top_rated';
+export type BrowseTabId =
+  | 'newest'
+  | 'popular'
+  | 'now_playing'
+  | 'upcoming'
+  | 'top_rated';
 
 export type HolidayCategoryId =
   | 'all'
@@ -47,6 +53,12 @@ export interface USWatchProviders {
   buy: WatchProvider[];
 }
 
+export type RuntimeFilterId =
+  | 'under_90'
+  | 'under_120'
+  | '120_to_150'
+  | 'over_150';
+
 export interface FilterState {
   genreId: number | null;
   providerId: number | null;
@@ -54,6 +66,8 @@ export interface FilterState {
   year: string | null;
   month: string | null;
   holidayTag: string | null;
+  runtimeFilter?: RuntimeFilterId | null;
+  justAddedStreaming?: boolean;
 }
 
 export type SortField =
@@ -97,6 +111,7 @@ export interface TMDBMovieSummary {
   vote_count: number;
   popularity: number;
   genre_ids: number[];
+  original_language?: string;
   adult: boolean;
 }
 
@@ -128,6 +143,9 @@ export interface EnrichedMovie {
   mpaRating: MPARating | null;
   watchProviders: USWatchProviders;
   belongsToCollection?: MovieCollectionRef | null;
+  originalLanguage?: string;
+  hasEnglishAudio?: boolean;
+  isInternationalEnglishDub?: boolean;
 }
 
 export interface MovieDetails extends EnrichedMovie {
@@ -135,6 +153,8 @@ export interface MovieDetails extends EnrichedMovie {
   imdbId: string | null;
   homepage: string | null;
   originalLanguage: string;
+  hasEnglishAudio: boolean;
+  isInternationalEnglishDub: boolean;
   budget: number;
   revenue: number;
   cast: CastMember[];
@@ -250,6 +270,7 @@ export interface CalendarBirthday {
   name: string;
   month: number; // 1-12
   day: number; // 1-31
+  startYear?: number; // Optional birth/origin year for auto-calculating age or years passed
   createdAt: string;
 }
 
@@ -257,16 +278,21 @@ export type BearsGameLocation = 'home' | 'away';
 
 export type BearsGameSource = 'espn' | 'fallback' | 'custom';
 
+export type BearsGameStatus = 'upcoming' | 'live' | 'final';
+
 export interface BearsGame {
   id: string;
   date: string; // YYYY-MM-DD (America/Chicago)
   opponent: string; // e.g. 'Dolphins', 'Bills', 'Packers', 'Lions', 'Vikings'
   location: BearsGameLocation; // 'home' => 'vs.', 'away' => '@'
   kickoffTime: string; // e.g. '12:00 PM', '7:20 PM', '3:25 PM', 'TBD'
+  score?: string; // e.g. 'W 59-37', 'L 3-9', 'LIVE 14-10'
+  status?: BearsGameStatus;
   createdAt: string;
   source?: BearsGameSource;
   espnEventId?: string;
-  seasonType?: 'reg' | 'post';
+  seasonType?: 'pre' | 'reg' | 'post';
+  watched?: boolean;
   deleted?: boolean;
 }
 
@@ -285,7 +311,7 @@ export interface ScheduledMovieSlot {
   movieSnapshot?: EnrichedMovie;
 }
 
-export type CalendarDayMode = 'movies' | 'shows';
+export type CalendarDayMode = 'movies' | 'shows' | 'mixed';
 
 export interface ScheduledShowSlot {
   slotId?: string;
@@ -297,15 +323,16 @@ export interface ScheduledShowSlot {
   season: number | null;
   episode: number | null;
   rating: number | null;
+  runtime?: number | null;
   watched?: boolean;
   watchedDate?: string;
 }
 
 export interface ScheduledDayPlan {
   date: string; // YYYY-MM-DD
-  mode?: CalendarDayMode; // Optional override: 'movies' on a regular weekday or 'shows' for custom TV lineup
-  slots: Array<ScheduledMovieSlot | null>; // Fixed 3 movie slots: [Movie 1, Movie 2, Movie 3]
-  showSlots?: Array<ScheduledShowSlot | null>; // Fixed 3 TV show slots when customized on a non-movie day
+  mode?: CalendarDayMode; // 'movies' | 'shows' | 'mixed'
+  slots: Array<ScheduledMovieSlot | null>; // Fixed 3 movie slots aligned with slot indices 0..2
+  showSlots?: Array<ScheduledShowSlot | null>; // Fixed 3 TV show slots aligned with slot indices 0..2
   updatedAt: string;
 }
 
@@ -331,6 +358,22 @@ export interface SheetSyncPayload {
   dismissedIds: number[];
 }
 
+export type TvmazeWatchStatus = 'watching' | 'caught_up';
+
+export interface TvmazeEpisode {
+  id: number;
+  season: number;
+  number: number;
+  name: string;
+  airdate: string | null; // YYYY-MM-DD
+  runtime: number | null;
+}
+
+export interface TvmazeSeasonGroup {
+  season: number;
+  episodes: TvmazeEpisode[];
+}
+
 export interface TvmazeShow {
   id: number;
   name: string;
@@ -338,6 +381,11 @@ export interface TvmazeShow {
   imageOriginal: string | null;
   isPinned: boolean;
   sortOrder: number | null;
+  watchStatus?: TvmazeWatchStatus;
+  isCaughtUp?: boolean;
+  hasNewEpisode?: boolean;
+  newEpisodeLabel?: string | null;
+  updatedAt?: string;
   rating: number | null;
   network: string;
   premiered: string;
@@ -365,4 +413,5 @@ export type KellysShowSortOption =
   | 'rating'
   | 'title'
   | 'premiere_date';
+
 

@@ -71,9 +71,9 @@ export function Header({
         <button
           type="button"
           onClick={onResetHome}
-          className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-white transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#08121E] rounded whitespace-nowrap shrink-0"
+          className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#08121E] rounded whitespace-nowrap shrink-0"
         >
-          Reel<span className="text-[#01B4E4]">Track</span>
+          Movie and TV <span className="text-[#01B4E4]">Tracker</span>
         </button>
 
         {/* Right: Live Synced Status Pill, Sync Settings, and Import / Export JSON */}

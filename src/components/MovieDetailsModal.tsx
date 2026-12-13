@@ -22,6 +22,7 @@ import {
 } from '../config/tmdb';
 import {
   fetchMovieModalDetails,
+  formatOriginalLanguageName,
   formatRuntime,
   formatUSDate,
 } from '../services/tmdb';
@@ -315,6 +316,18 @@ export function MovieDetailsModal({
                 <p className="mt-1.5 text-xs sm:text-sm text-slate-400">
                   {details.genres.map((g) => g.name).join(' · ')}
                 </p>
+              )}
+
+              {details.isInternationalEnglishDub && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center rounded border border-white/[0.12] bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-slate-200">
+                    {formatOriginalLanguageName(details.originalLanguage)}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded border border-[#01B4E4]/35 bg-[#01B4E4]/12 px-2 py-0.5 text-[11px] font-semibold text-[#7CE3FF]">
+                    <span aria-hidden="true">🌐</span>
+                    <span>English Dub / Audio</span>
+                  </span>
+                </div>
               )}
 
               {/* Trailer + Quick Folder Action Strip */}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CalendarDays, FolderPlus, Plus, Tv, X } from 'lucide-react';
+import { BarChart3, CalendarDays, FolderPlus, Plus, Tv, X } from 'lucide-react';
 import { FOLDER_ACCENTS, NAV_SECTIONS } from '../config/tmdb';
 import type {
   AppSectionId,
@@ -65,6 +65,7 @@ export function PersistentTabBar({
           {NAV_SECTIONS.map((section) => {
             const isActive = activeSection === section.id;
             const isCalendar = section.id === 'calendar';
+            const isCalendarStats = section.id === 'calendar_stats';
             return (
               <button
                 key={section.id}
@@ -80,6 +81,12 @@ export function PersistentTabBar({
               >
                 {isCalendar && (
                   <CalendarDays
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                {isCalendarStats && (
+                  <BarChart3
                     className="h-3.5 w-3.5 shrink-0"
                     aria-hidden="true"
                   />

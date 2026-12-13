@@ -14,10 +14,13 @@ import {
   FOLDER_ACCENTS,
   getBackdropUrl,
   getPosterUrl,
+  matchesRuntimeFilter,
 } from '../config/tmdb';
 import {
   extractMonthMM,
   fetchMovieCollectionRefsBatch,
+  fetchMovieRuntimesBatch,
+  getCachedMovieRuntime,
 } from '../services/tmdb';
 import type {
   AppSectionId,
@@ -45,6 +48,7 @@ import {
   MovieTableView,
   type TableRowFolderMeta,
 } from './MovieTableView';
+import { WatchedStatsBanner } from './WatchedStatsBanner';
 
 interface FoldersViewProps {
   activeFolder: WatchlistFolder;
@@ -106,6 +110,7 @@ const INITIAL_FOLDER_FILTERS: FilterState = {
   year: null,
   month: null,
   holidayTag: null,
+  runtimeFilter: null,
 };
 
 export function FoldersView({
@@ -160,6 +165,7 @@ export function FoldersView({
   const [openedSeriesBlockId, setOpenedSeriesBlockId] = useState<string | null>(
     null
   );
+  const [runtimeHydrationTick, setRuntimeHydrationTick] = useState(0);
 
   const is15thFolder =
     activeFolder.id === '15th' ||
@@ -212,6 +218,33 @@ export function FoldersView({
 
     return () => controller.abort();
   }, [is15thFolder, activeFolder.id, activeFolder.items, onHydrateCollectionRefs]);
+
+  // Hydrate missing movie runtimes from TMDB when viewing Watched stats or filtering by movie length
+  useEffect(() => {
+    if (!isWatchedFolder && !filters.runtimeFilter) return;
+    const missingIds = activeFolder.items
+      .filter((entry) => {
+        const directRt = entry.item.runtime;
+        if (typeof directRt === 'number' && directRt > 0) return false;
+        return getCachedMovieRuntime(entry.item.id) === undefined;
+      })
+      .map((entry) => entry.item.id);
+
+    if (missingIds.length === 0) return;
+
+    const controller = new AbortController();
+    fetchMovieRuntimesBatch(missingIds, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) {
+          setRuntimeHydrationTick((t) => t + 1);
+        }
+      })
+      .catch(() => {
+        // Ignore transient runtime hydration failures
+      });
+
+    return () => controller.abort();
+  }, [isWatchedFolder, filters.runtimeFilter, activeFolder.items]);
 
   // Prune any selected keys that are no longer in the folder
   useEffect(() => {
@@ -323,6 +356,16 @@ export function FoldersView({
         }
       }
 
+      if (filters.runtimeFilter) {
+        const resolvedRuntime =
+          typeof item.runtime === 'number' && item.runtime > 0
+            ? item.runtime
+            : getCachedMovieRuntime(item.id) ?? null;
+        if (!matchesRuntimeFilter(resolvedRuntime, filters.runtimeFilter)) {
+          return false;
+        }
+      }
+
       if (filters.providerId !== null) {
         const selectedProvider = providers.find(
           (p) => p.id === filters.providerId
@@ -382,6 +425,7 @@ export function FoldersView({
     sortField,
     sortDirection,
     resolvedCollectionRefs,
+    runtimeHydrationTick,
   ]);
 
   // Grouped grid items (Franchise Cards + Standalone Movie Cards) for the "15th" folder
@@ -490,6 +534,7 @@ export function FoldersView({
     (filters.contentRating !== null ? 1 : 0) +
     (filters.year !== null ? 1 : 0) +
     (filters.month !== null ? 1 : 0) +
+    (filters.runtimeFilter ? 1 : 0) +
     (filters.holidayTag !== null ? 1 : 0);
 
   const visibleKeys = useMemo(() => {
@@ -1093,6 +1138,16 @@ export function FoldersView({
           </div>
         )}
       </div>
+
+      {/* Collapsible Year-in-Review & Watched Stats Banner (Watched folder only) */}
+      {isWatchedFolder && (
+        <WatchedStatsBanner
+          entries={activeFolder.items}
+          genres={genres}
+          providers={providers}
+          runtimeHydrationTick={runtimeHydrationTick}
+        />
+      )}
 
       {/* Always-Open Filter, Sort & Bulk Action Toolbar */}
       <FilterToolbar

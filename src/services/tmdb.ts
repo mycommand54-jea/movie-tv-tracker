@@ -3,6 +3,10 @@ import {
   CURATED_US_PROVIDERS,
   FALLBACK_GENRES,
   HOLIDAY_CATEGORIES,
+  MAJOR_US_STREAMING_PROVIDER_IDS,
+  matchesRuntimeFilter,
+  NETFLIX_PRIME_PROVIDER_IDS,
+  RUNTIME_FILTER_OPTIONS,
   TMDB_API_KEY,
   TMDB_BASE_URL,
   US_LANGUAGE,
@@ -122,6 +126,11 @@ interface TMDBMovieDetailRaw {
   imdb_id: string | null;
   homepage: string | null;
   original_language: string;
+  spoken_languages?: Array<{
+    english_name?: string;
+    iso_639_1: string;
+    name?: string;
+  }>;
   budget: number;
   revenue: number;
   genres: Genre[];
@@ -142,6 +151,14 @@ interface TMDBMovieDetailRaw {
   };
   videos?: {
     results?: TMDBVideoRaw[];
+  };
+  translations?: {
+    translations?: Array<{
+      iso_3166_1?: string;
+      iso_639_1: string;
+      name?: string;
+      english_name?: string;
+    }>;
   };
 }
 
@@ -180,8 +197,34 @@ const DISCOVERED_COLLECTIONS_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 let cachedMovieGenres: Genre[] | null = null;
 let cachedUSProviders: CuratedStreamingProvider[] | null = null;
 
+const MAJOR_US_STREAMING_PROVIDER_ID_SET = new Set<number>(
+  MAJOR_US_STREAMING_PROVIDER_IDS.split('|').map(Number)
+);
+
 export function makeItemKey(id: number): string {
   return `movie:${id}`;
+}
+
+/**
+ * Clears all in-memory and localStorage discovery & collection caches
+ * so the next fetch pulls fresh results from TMDB with recalculated dates.
+ */
+export function clearDiscoveryCaches(): void {
+  rawMovieDetailCache.clear();
+  watchProvidersCache.clear();
+  collectionSummaryCache.clear();
+  collectionEnrichedCache.clear();
+  movieCollectionIdCache.clear();
+  opportunisticCollectionIds.clear();
+  discoveredCollectionIdsCache = null;
+  discoveryInFlightPromise = null;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(DISCOVERED_COLLECTIONS_STORAGE_KEY);
+    } catch {
+      // Ignore storage removal errors
+    }
+  }
 }
 
 /**
@@ -212,17 +255,134 @@ async function tmdbFetch<T>(
   return (await response.json()) as T;
 }
 
-function formatDateISO(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+/**
+ * Dynamically calculates today's ISO date (YYYY-MM-DD) at call time.
+ */
+export function getTodayISODate(): string {
+  return new Date().toISOString().split('T')[0];
 }
 
-function addDays(base: Date, days: number): Date {
-  const next = new Date(base);
-  next.setDate(next.getDate() + days);
-  return next;
+function shiftISODate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().split('T')[0];
+}
+
+function parseISODateUTC(isoDate: string): Date {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+const FALLBACK_LANGUAGE_NAMES: Record<string, string> = {
+  en: 'English',
+  es: 'Spanish',
+  ko: 'Korean',
+  ja: 'Japanese',
+  fr: 'French',
+  de: 'German',
+  it: 'Italian',
+  pt: 'Portuguese',
+  hi: 'Hindi',
+  zh: 'Chinese',
+  cn: 'Cantonese',
+  no: 'Norwegian',
+  sv: 'Swedish',
+  da: 'Danish',
+  fi: 'Finnish',
+  pl: 'Polish',
+  tr: 'Turkish',
+  nl: 'Dutch',
+  ru: 'Russian',
+  th: 'Thai',
+  id: 'Indonesian',
+  ar: 'Arabic',
+  he: 'Hebrew',
+  cs: 'Czech',
+  hu: 'Hungarian',
+  ro: 'Romanian',
+  el: 'Greek',
+  uk: 'Ukrainian',
+  vi: 'Vietnamese',
+  tl: 'Tagalog',
+  ta: 'Tamil',
+  te: 'Telugu',
+  ml: 'Malayalam',
+};
+
+let cachedLanguageDisplayNames: Intl.DisplayNames | null | undefined;
+
+/**
+ * Formats an ISO 639-1 language code (e.g. 'es', 'ko', 'ja') to a readable English name.
+ */
+export function formatOriginalLanguageName(code?: string | null): string {
+  if (!code) return 'International';
+  const normalized = code.trim().toLowerCase();
+  if (!normalized) return 'International';
+  if (FALLBACK_LANGUAGE_NAMES[normalized]) {
+    return FALLBACK_LANGUAGE_NAMES[normalized];
+  }
+  if (cachedLanguageDisplayNames === undefined) {
+    try {
+      cachedLanguageDisplayNames =
+        typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+          ? new Intl.DisplayNames(['en'], { type: 'language' })
+          : null;
+    } catch {
+      cachedLanguageDisplayNames = null;
+    }
+  }
+  if (cachedLanguageDisplayNames) {
+    try {
+      const label = cachedLanguageDisplayNames.of(normalized);
+      if (label && label.toLowerCase() !== normalized) {
+        return label.charAt(0).toUpperCase() + label.slice(1);
+      }
+    } catch {
+      // Fall through to uppercase code
+    }
+  }
+  return normalized.toUpperCase();
+}
+
+/**
+ * English-only (`original_language === 'en'`) policy with the
+ * Netflix (8) & Amazon Prime Video (9) verified English-audio exception.
+ */
+export function passesEnglishOrNetflixPrimeRule(
+  movie: Pick<
+    EnrichedMovie,
+    'originalLanguage' | 'hasEnglishAudio' | 'isInternationalEnglishDub' | 'watchProviders'
+  >,
+  strictEnglishOnly = false
+): boolean {
+  const originalLang = (movie.originalLanguage || 'en').toLowerCase();
+  if (originalLang === 'en') {
+    return true;
+  }
+  if (strictEnglishOnly) {
+    return false;
+  }
+  if (movie.isInternationalEnglishDub) {
+    return true;
+  }
+  const isOnNetflixOrPrime = movie.watchProviders.stream.some((wp) =>
+    NETFLIX_PRIME_PROVIDER_IDS.has(wp.provider_id)
+  );
+  return isOnNetflixOrPrime && Boolean(movie.hasEnglishAudio);
+}
+
+function isNetflixOrPrimeSelection(
+  providerId: number | null,
+  providersCatalog: CuratedStreamingProvider[]
+): boolean {
+  if (providerId === null) return false;
+  if (NETFLIX_PRIME_PROVIDER_IDS.has(providerId)) return true;
+  const selected = providersCatalog.find((p) => p.id === providerId);
+  if (!selected) return false;
+  return (
+    NETFLIX_PRIME_PROVIDER_IDS.has(selected.id) ||
+    selected.aliasIds.some((aid) => NETFLIX_PRIME_PROVIDER_IDS.has(aid))
+  );
 }
 
 function deduplicateProviders(list: WatchProvider[] = []): WatchProvider[] {
@@ -456,6 +616,21 @@ function buildMovieDetailsFromRaw(
       }
     : null;
 
+  const originalLang = (raw.original_language || 'en').toLowerCase();
+  const hasEnglishSpoken = (raw.spoken_languages ?? []).some(
+    (lang) => (lang.iso_639_1 || '').toLowerCase() === 'en'
+  );
+  const hasEnglishTranslation = (raw.translations?.translations ?? []).some(
+    (tr) => (tr.iso_639_1 || '').toLowerCase() === 'en'
+  );
+  const hasEnglishAudio =
+    originalLang === 'en' || hasEnglishSpoken || hasEnglishTranslation;
+  const isOnNetflixOrPrime = watchProviders.stream.some((wp) =>
+    NETFLIX_PRIME_PROVIDER_IDS.has(wp.provider_id)
+  );
+  const isInternationalEnglishDub =
+    originalLang !== 'en' && isOnNetflixOrPrime && hasEnglishAudio;
+
   const details: MovieDetails = {
     id: raw.id,
     itemKey: makeItemKey(raw.id),
@@ -487,7 +662,9 @@ function buildMovieDetailsFromRaw(
     status: raw.status || '',
     imdbId: raw.imdb_id ?? null,
     homepage: raw.homepage ?? null,
-    originalLanguage: raw.original_language || 'en',
+    originalLanguage: originalLang,
+    hasEnglishAudio,
+    isInternationalEnglishDub,
     budget: raw.budget || 0,
     revenue: raw.revenue || 0,
     cast,
@@ -539,7 +716,10 @@ export async function fetchEnrichedMovieById(
   try {
     const raw = await tmdbFetch<TMDBMovieDetailRaw>(
       `/movie/${id}`,
-      { append_to_response: 'release_dates,watch/providers,credits,videos' },
+      {
+        append_to_response:
+          'release_dates,watch/providers,credits,videos,translations',
+      },
       signal
     );
     rawMovieDetailCache.set(id, raw);
@@ -600,9 +780,15 @@ export async function fetchMovieModalDetails(
   ]);
 
   if (!details) return null;
+  const originalLang = (details.originalLanguage || 'en').toLowerCase();
+  const isOnNetflixOrPrime = providers.stream.some((wp) =>
+    NETFLIX_PRIME_PROVIDER_IDS.has(wp.provider_id)
+  );
   return {
     ...details,
     watchProviders: providers,
+    isInternationalEnglishDub:
+      originalLang !== 'en' && isOnNetflixOrPrime && details.hasEnglishAudio,
   };
 }
 
@@ -692,7 +878,9 @@ function hasActiveFilters(filters: FilterState): boolean {
     filters.providerId !== null ||
     filters.contentRating !== null ||
     filters.year !== null ||
-    filters.month !== null
+    filters.month !== null ||
+    Boolean(filters.runtimeFilter) ||
+    Boolean(filters.justAddedStreaming)
   );
 }
 
@@ -721,6 +909,33 @@ function matchesClientFilters(
     extractMonthMM(item.usReleaseDate) !== filters.month
   ) {
     return false;
+  }
+
+  if (filters.runtimeFilter) {
+    const resolvedRuntime =
+      typeof item.runtime === 'number' && item.runtime > 0
+        ? item.runtime
+        : getCachedMovieRuntime(item.id) ?? null;
+    if (!matchesRuntimeFilter(resolvedRuntime, filters.runtimeFilter)) {
+      return false;
+    }
+  }
+
+  if (filters.justAddedStreaming) {
+    const todayISO = getTodayISODate();
+    const thirtyDaysAgoISO = shiftISODate(todayISO, -30);
+    if (
+      !item.usReleaseDate ||
+      item.usReleaseDate < thirtyDaysAgoISO ||
+      item.usReleaseDate > todayISO
+    ) {
+      return false;
+    }
+    const isOnMajorStream = item.watchProviders.stream.some((wp) =>
+      MAJOR_US_STREAMING_PROVIDER_ID_SET.has(wp.provider_id) ||
+      NETFLIX_PRIME_PROVIDER_IDS.has(wp.provider_id)
+    );
+    if (!isOnMajorStream) return false;
   }
 
   if (filters.providerId !== null) {
@@ -1109,87 +1324,157 @@ async function probeMovieBelongsToCollection(
 
 /**
  * Automatic Dynamic Collection Discovery:
- * - Fetches pages 1–5 of `/movie/popular?region=US` and `/movie/top_rated?region=US`
- * - Inspects `belongs_to_collection` on the top movies returned (reusing caches)
- * - Deduplicates discovered collection IDs and caches them for 12 hours
+ * - Scans `/movie/now_playing` (pages 1–3) and `/movie/upcoming` (pages 1–3) for newly announced 3+ movie franchises
+ * - Also fetches pages 1–5 of `/movie/popular?region=US` and `/movie/top_rated?region=US`
+ * - Inspects `belongs_to_collection` on candidate movies (reusing caches unless `forceFresh` is true)
+ * - Places newly discovered theater/upcoming franchises first, deduplicates IDs, and caches for 12 hours
  */
 export async function discoverDynamicMovieCollectionIds(
-  signal?: AbortSignal
-): Promise<number[]> {
-  const cached = loadCachedDiscoveredCollectionIds();
-  if (cached) return cached;
-
-  if (discoveryInFlightPromise) {
-    return discoveryInFlightPromise;
+  signal?: AbortSignal,
+  options: { forceFresh?: boolean } = {}
+): Promise<{ freshIds: number[]; catalogIds: number[] }> {
+  const { forceFresh = false } = options;
+  if (!forceFresh) {
+    const cached = loadCachedDiscoveredCollectionIds();
+    if (cached) {
+      return { freshIds: [], catalogIds: cached };
+    }
   }
 
-  const runDiscovery = async (): Promise<number[]> => {
-    const pages = [1, 2, 3, 4, 5];
-    const [popularPages, topRatedPages] = await Promise.all([
-      Promise.all(
-        pages.map((p) =>
-          tmdbFetch<TMDBMovieListResponse>(
-            '/movie/popular',
-            { page: p },
-            signal
-          ).catch(() => ({
-            page: p,
-            total_pages: 0,
-            total_results: 0,
-            results: [],
-          }))
-        )
-      ),
-      Promise.all(
-        pages.map((p) =>
-          tmdbFetch<TMDBMovieListResponse>(
-            '/movie/top_rated',
-            { page: p },
-            signal
-          ).catch(() => ({
-            page: p,
-            total_pages: 0,
-            total_results: 0,
-            results: [],
-          }))
-        )
-      ),
-    ]);
+  if (discoveryInFlightPromise && !forceFresh) {
+    const ids = await discoveryInFlightPromise;
+    return { freshIds: [], catalogIds: ids };
+  }
 
+  let freshReleaseCollectionIds: number[] = [];
+
+  const runDiscovery = async (): Promise<number[]> => {
+    const recentPages = [1, 2, 3];
+    const catalogPages = [1, 2, 3, 4, 5];
+    const emptyPage = (p: number): TMDBMovieListResponse => ({
+      page: p,
+      total_pages: 0,
+      total_results: 0,
+      results: [],
+    });
+
+    const [nowPlayingPages, upcomingPages, popularPages, topRatedPages] =
+      await Promise.all([
+        Promise.all(
+          recentPages.map((p) =>
+            tmdbFetch<TMDBMovieListResponse>(
+              '/movie/now_playing',
+              { page: p },
+              signal
+            ).catch(() => emptyPage(p))
+          )
+        ),
+        Promise.all(
+          recentPages.map((p) =>
+            tmdbFetch<TMDBMovieListResponse>(
+              '/movie/upcoming',
+              { page: p },
+              signal
+            ).catch(() => emptyPage(p))
+          )
+        ),
+        Promise.all(
+          catalogPages.map((p) =>
+            tmdbFetch<TMDBMovieListResponse>(
+              '/movie/popular',
+              { page: p },
+              signal
+            ).catch(() => emptyPage(p))
+          )
+        ),
+        Promise.all(
+          catalogPages.map((p) =>
+            tmdbFetch<TMDBMovieListResponse>(
+              '/movie/top_rated',
+              { page: p },
+              signal
+            ).catch(() => emptyPage(p))
+          )
+        ),
+      ]);
+
+    const nowPlayingMovies = nowPlayingPages.flatMap((res) => res.results ?? []);
+    const upcomingMovies = upcomingPages.flatMap((res) => res.results ?? []);
     const popularMovies = popularPages.flatMap((res) => res.results ?? []);
     const topRatedMovies = topRatedPages.flatMap((res) => res.results ?? []);
 
-    // Interleave popular & top-rated US movies so franchises across all eras & genres are discovered
-    const seenMovieIds = new Set<number>();
-    const candidateMovieIds: number[] = [];
-    const maxLen = Math.max(popularMovies.length, topRatedMovies.length);
+    // Filter to English-original candidates (or unknown) when probing for US franchises
+    const isEnglishCandidate = (m: TMDBMovieSummary) =>
+      !m.original_language || m.original_language.toLowerCase() === 'en';
 
-    for (let i = 0; i < maxLen; i++) {
-      const pop = popularMovies[i];
-      if (pop && !seenMovieIds.has(pop.id)) {
-        seenMovieIds.add(pop.id);
-        candidateMovieIds.push(pop.id);
+    const seenFreshMovieIds = new Set<number>();
+    const freshCandidateMovieIds: number[] = [];
+    const maxFreshLen = Math.max(nowPlayingMovies.length, upcomingMovies.length);
+    for (let i = 0; i < maxFreshLen; i++) {
+      const np = nowPlayingMovies[i];
+      if (np && isEnglishCandidate(np) && !seenFreshMovieIds.has(np.id)) {
+        seenFreshMovieIds.add(np.id);
+        freshCandidateMovieIds.push(np.id);
       }
-      const top = topRatedMovies[i];
-      if (top && !seenMovieIds.has(top.id)) {
-        seenMovieIds.add(top.id);
-        candidateMovieIds.push(top.id);
+      const up = upcomingMovies[i];
+      if (up && isEnglishCandidate(up) && !seenFreshMovieIds.has(up.id)) {
+        seenFreshMovieIds.add(up.id);
+        freshCandidateMovieIds.push(up.id);
       }
     }
 
-    // Inspect top 100 unique popular/top-rated US movies in parallel batches
-    const moviesToProbe = candidateMovieIds.slice(0, 100);
-    const probedCollectionIds = await mapWithConcurrency(
-      moviesToProbe,
-      12,
-      (movieId) => probeMovieBelongsToCollection(movieId, signal)
-    );
+    const seenCatalogMovieIds = new Set<number>(seenFreshMovieIds);
+    const catalogCandidateMovieIds: number[] = [];
+    const maxCatalogLen = Math.max(popularMovies.length, topRatedMovies.length);
+    for (let i = 0; i < maxCatalogLen; i++) {
+      const pop = popularMovies[i];
+      if (pop && isEnglishCandidate(pop) && !seenCatalogMovieIds.has(pop.id)) {
+        seenCatalogMovieIds.add(pop.id);
+        catalogCandidateMovieIds.push(pop.id);
+      }
+      const top = topRatedMovies[i];
+      if (top && isEnglishCandidate(top) && !seenCatalogMovieIds.has(top.id)) {
+        seenCatalogMovieIds.add(top.id);
+        catalogCandidateMovieIds.push(top.id);
+      }
+    }
+
+    // Probe newly released/upcoming theater titles first + top popular/top-rated titles
+    const freshToProbe = freshCandidateMovieIds.slice(0, 60);
+    const catalogToProbe = catalogCandidateMovieIds.slice(0, 90);
+
+    const [probedFreshIds, probedCatalogIds] = await Promise.all([
+      mapWithConcurrency(freshToProbe, 12, (movieId) =>
+        probeMovieBelongsToCollection(movieId, signal)
+      ),
+      mapWithConcurrency(catalogToProbe, 12, (movieId) =>
+        probeMovieBelongsToCollection(movieId, signal)
+      ),
+    ]);
 
     const curatedSet = new Set<number>(CURATED_MOVIE_COLLECTION_IDS);
+    const freshSet = new Set<number>();
+    const freshOrdered: number[] = [];
+
+    for (const colId of probedFreshIds) {
+      if (colId !== null && !freshSet.has(colId)) {
+        freshSet.add(colId);
+        freshOrdered.push(colId);
+      }
+    }
+    freshReleaseCollectionIds = freshOrdered;
+
     const discoveredSet = new Set<number>();
     const discoveredOrdered: number[] = [];
 
-    for (const colId of probedCollectionIds) {
+    // Include newly announced now_playing/upcoming franchises first (even if not in curated seed)
+    for (const colId of freshOrdered) {
+      if (!curatedSet.has(colId) && !discoveredSet.has(colId)) {
+        discoveredSet.add(colId);
+        discoveredOrdered.push(colId);
+      }
+    }
+    for (const colId of probedCatalogIds) {
       if (colId !== null && !curatedSet.has(colId) && !discoveredSet.has(colId)) {
         discoveredSet.add(colId);
         discoveredOrdered.push(colId);
@@ -1200,29 +1485,40 @@ export async function discoverDynamicMovieCollectionIds(
     return discoveredOrdered;
   };
 
-  discoveryInFlightPromise = runDiscovery().finally(() => {
-    discoveryInFlightPromise = null;
+  const promise = runDiscovery().finally(() => {
+    if (discoveryInFlightPromise === promise) {
+      discoveryInFlightPromise = null;
+    }
   });
+  discoveryInFlightPromise = promise;
 
-  return discoveryInFlightPromise;
+  const catalogIds = await promise;
+  return { freshIds: freshReleaseCollectionIds, catalogIds };
 }
 
 async function getMergedCandidateCollectionIds(
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { forceFresh?: boolean } = {}
 ): Promise<number[]> {
+  let freshIds: number[] = [];
   let dynamicIds: number[] = [];
   try {
-    dynamicIds = await discoverDynamicMovieCollectionIds(signal);
+    const discovered = await discoverDynamicMovieCollectionIds(signal, options);
+    freshIds = discovered.freshIds;
+    dynamicIds = discovered.catalogIds;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
+    freshIds = [];
     dynamicIds = [];
   }
 
   const seen = new Set<number>();
   const merged: number[] = [];
+  // Put newly discovered now_playing / upcoming franchises first so new series appear automatically
   for (const id of [
+    ...freshIds,
     ...CURATED_MOVIE_COLLECTION_IDS,
     ...dynamicIds,
     ...Array.from(opportunisticCollectionIds),
@@ -1267,6 +1563,9 @@ function mapCollectionPartToBaseMovie(part: TMDBMovieSummary): EnrichedMovie {
     runtime: null,
     tagline: '',
     mpaRating: null,
+    originalLanguage: part.original_language
+      ? part.original_language.toLowerCase()
+      : undefined,
     watchProviders: watchProvidersCache.get(part.id) ?? {
       stream: [],
       rent: [],
@@ -1488,14 +1787,46 @@ function matchesCollectionSummaryFilters(
   return true;
 }
 
+function collectionHasEnglishOriginalPart(collection: MovieCollection): boolean {
+  return collection.movies.some(
+    (m) => !m.originalLanguage || m.originalLanguage.toLowerCase() === 'en'
+  );
+}
+
 function matchesCollectionEnrichedFilters(
   collection: MovieCollection,
   filters: FilterState,
   providersCatalog: CuratedStreamingProvider[]
 ): boolean {
+  const isNetflixOrPrimeSelected = isNetflixOrPrimeSelection(
+    filters.providerId,
+    providersCatalog
+  );
+  const isOtherProviderSelected =
+    filters.providerId !== null && !isNetflixOrPrimeSelected;
+
+  const eligibleMovies = collection.movies.filter((m) =>
+    passesEnglishOrNetflixPrimeRule(m, isOtherProviderSelected)
+  );
+  if (eligibleMovies.length === 0) {
+    return false;
+  }
+
   if (
     filters.contentRating !== null &&
-    !collection.movies.some((m) => m.mpaRating === filters.contentRating)
+    !eligibleMovies.some((m) => m.mpaRating === filters.contentRating)
+  ) {
+    return false;
+  }
+
+  if (
+    filters.runtimeFilter &&
+    !eligibleMovies.some((m) =>
+      matchesRuntimeFilter(
+        m.runtime ?? getCachedMovieRuntime(m.id) ?? null,
+        filters.runtimeFilter
+      )
+    )
   ) {
     return false;
   }
@@ -1509,7 +1840,7 @@ function matchesCollectionEnrichedFilters(
         ? [selectedProvider.id, ...selectedProvider.aliasIds]
         : [filters.providerId]
     );
-    const hasProvider = collection.movies.some((movie) =>
+    const hasProvider = eligibleMovies.some((movie) =>
       movie.watchProviders.stream.some((wp) => validIds.has(wp.provider_id))
     );
     if (!hasProvider) return false;
@@ -1532,6 +1863,7 @@ export async function queryMovieCollections(options: {
   filters: FilterState;
   page: number;
   pageSize?: number;
+  forceFresh?: boolean;
   providersCatalog?: CuratedStreamingProvider[];
   signal?: AbortSignal;
 }): Promise<MovieCollectionsPageResult> {
@@ -1540,18 +1872,31 @@ export async function queryMovieCollections(options: {
     filters,
     page,
     pageSize = 24,
+    forceFresh = false,
     providersCatalog = CURATED_US_PROVIDERS,
     signal,
   } = options;
 
   const trimmedQuery = query.trim();
+  const isNetflixOrPrimeSelected = isNetflixOrPrimeSelection(
+    filters.providerId,
+    providersCatalog
+  );
   const needsEnrichedFilter =
-    filters.providerId !== null || filters.contentRating !== null;
+    filters.providerId !== null ||
+    filters.contentRating !== null ||
+    Boolean(filters.runtimeFilter);
   const needsSummaryFilter =
     filters.genreId !== null ||
     filters.year !== null ||
     filters.month !== null;
   const needsAnyFilter = needsSummaryFilter || needsEnrichedFilter;
+
+  const passesSummaryLanguageRule = (col: MovieCollection): boolean => {
+    if (isNetflixOrPrimeSelected) return true;
+    if (collectionHasEnglishOriginalPart(col)) return true;
+    return col.movies.some((m) => Boolean(m.isInternationalEnglishDub));
+  };
 
   if (trimmedQuery.length > 0) {
     const searchRes = await tmdbFetch<TMDBCollectionSearchResponse>(
@@ -1572,7 +1917,10 @@ export async function queryMovieCollections(options: {
     const seenColIds = new Set<number>();
     let validCollections = fetched.filter(
       (col): col is MovieCollection =>
-        col !== null && col.movies.length >= 3 && !seenColIds.has(col.id) && (seenColIds.add(col.id), true)
+        col !== null &&
+        col.movies.length >= 3 &&
+        !seenColIds.has(col.id) &&
+        (seenColIds.add(col.id), true)
     );
 
     if (needsSummaryFilter) {
@@ -1581,12 +1929,22 @@ export async function queryMovieCollections(options: {
       );
     }
 
-    if (needsEnrichedFilter && validCollections.length > 0) {
+    // For non-English collections in search results, verify whether they qualify via Netflix/Prime English audio
+    const needsLanguageEnrichCheck = validCollections.some(
+      (col) => !collectionHasEnglishOriginalPart(col)
+    );
+
+    if ((needsEnrichedFilter || needsLanguageEnrichCheck) && validCollections.length > 0) {
       const enrichedList = await mapWithConcurrency(validCollections, 4, (col) =>
-        enrichMovieCollection(col, signal)
+        needsEnrichedFilter || !collectionHasEnglishOriginalPart(col)
+          ? enrichMovieCollection(col, signal)
+          : Promise.resolve(col)
       );
       validCollections = enrichedList.filter((col) =>
-        matchesCollectionEnrichedFilters(col, filters, providersCatalog)
+        needsEnrichedFilter
+          ? matchesCollectionEnrichedFilters(col, filters, providersCatalog)
+          : collectionHasEnglishOriginalPart(col) ||
+            col.movies.some((m) => passesEnglishOrNetflixPrimeRule(m, false))
       );
     }
 
@@ -1598,8 +1956,10 @@ export async function queryMovieCollections(options: {
     };
   }
 
-  // Default Browse: Curated expanded list + dynamically discovered popular/top_rated collections
-  const candidateIds = await getMergedCandidateCollectionIds(signal);
+  // Default Browse: Curated expanded list + dynamically discovered now_playing/upcoming/popular/top_rated collections
+  const candidateIds = await getMergedCandidateCollectionIds(signal, {
+    forceFresh: forceFresh && page === 1,
+  });
 
   if (!needsAnyFilter) {
     const totalPages = Math.max(1, Math.ceil(candidateIds.length / pageSize));
@@ -1615,6 +1975,7 @@ export async function queryMovieCollections(options: {
       (col): col is MovieCollection =>
         col !== null &&
         col.movies.length >= 3 &&
+        passesSummaryLanguageRule(col) &&
         !seenColIds.has(col.id) &&
         (seenColIds.add(col.id), true)
     );
@@ -1639,6 +2000,7 @@ export async function queryMovieCollections(options: {
     (col): col is MovieCollection =>
       col !== null &&
       col.movies.length >= 3 &&
+      passesSummaryLanguageRule(col) &&
       !seenColIds.has(col.id) &&
       (seenColIds.add(col.id), true) &&
       matchesCollectionSummaryFilters(col, filters)
@@ -1697,7 +2059,10 @@ function resolveDiscoverSortBy(
 }
 
 export async function queryUSCatalog(options: {
-  section: Exclude<AppSectionId, 'folders' | 'series' | 'calendar' | 'kellys_shows'>;
+  section: Exclude<
+    AppSectionId,
+    'folders' | 'series' | 'calendar' | 'calendar_stats' | 'kellys_shows'
+  >;
   browseTab: BrowseTabId;
   holidayCategory: HolidayCategoryId;
   query: string;
@@ -1714,7 +2079,7 @@ export async function queryUSCatalog(options: {
     holidayCategory,
     query,
     filters,
-    sortField = 'popularity',
+    sortField = 'release_date',
     sortDirection = 'desc',
     page,
     providersCatalog = CURATED_US_PROVIDERS,
@@ -1722,25 +2087,48 @@ export async function queryUSCatalog(options: {
   } = options;
 
   const trimmedQuery = query.trim();
+  const justAddedStreaming = Boolean(filters.justAddedStreaming);
   const filtering = hasActiveFilters(filters);
-  const customSorting =
-    sortField !== 'popularity' || sortDirection !== 'desc';
   const hasExactYearMonth = filters.year !== null && filters.month !== null;
   const hasMonthAllYears = filters.month !== null && filters.year === null;
 
+  // Dynamically recalculate today's date on every query
+  const todayISO = getTodayISODate();
+  const tomorrowISO = shiftISODate(todayISO, 1);
+  const thirtyDaysAgoISO = shiftISODate(todayISO, -30);
+  const fortyFiveDaysAgoISO = shiftISODate(todayISO, -45);
+  const sixMonthsOutISO = shiftISODate(todayISO, 180);
+  const todayDate = parseISODateUTC(todayISO);
+  const currentYearNum = Number(todayISO.slice(0, 4));
+
+  const isNetflixOrPrimeSelected = isNetflixOrPrimeSelection(
+    filters.providerId,
+    providersCatalog
+  );
+  const isOtherProviderSelected =
+    filters.providerId !== null && !isNetflixOrPrimeSelected;
+  // Pass `with_original_language=en` on `/discover/movie` for All Streaming Services
+  // and every non-Netflix/Prime provider; omit it ONLY when Netflix (8) or Prime Video (9) is selected.
+  const allowForeignOnDiscover = isNetflixOrPrimeSelected;
+
   let rawMovies: TMDBMovieListResponse;
   let usedDiscoverEndpoint = false;
-  const today = new Date();
+  let enforceClientSort: 'release_date_desc' | 'release_date_asc' | null = null;
+  let minFutureDateISO: string | null = null;
 
   const applyServerDiscoverFilters = (
-    params: Record<string, string | number | boolean | undefined>
+    params: Record<string, string | number | boolean | undefined>,
+    opts: { skipDateFilters?: boolean; skipProviderFilter?: boolean } = {}
   ) => {
     params.region = US_REGION;
     params.watch_region = US_REGION;
+    if (!allowForeignOnDiscover) {
+      params.with_original_language = 'en';
+    }
     if (filters.genreId !== null) {
       params.with_genres = filters.genreId;
     }
-    if (filters.providerId !== null) {
+    if (!opts.skipProviderFilter && filters.providerId !== null) {
       params.with_watch_providers = resolveProviderIdsParam(
         filters.providerId,
         providersCatalog
@@ -1751,24 +2139,37 @@ export async function queryUSCatalog(options: {
       params.certification_country = US_REGION;
       params.certification = filters.contentRating;
     }
-    if (filters.year !== null && filters.month !== null) {
-      const yearNum = Number(filters.year);
-      const monthNum = Number(filters.month);
-      if (
-        Number.isFinite(yearNum) &&
-        Number.isFinite(monthNum) &&
-        monthNum >= 1 &&
-        monthNum <= 12
-      ) {
-        const lastDay = String(getLastDayOfMonth(yearNum, monthNum)).padStart(
-          2,
-          '0'
-        );
-        params['primary_release_date.gte'] = `${filters.year}-${filters.month}-01`;
-        params['primary_release_date.lte'] = `${filters.year}-${filters.month}-${lastDay}`;
+    if (filters.runtimeFilter) {
+      const runtimeOpt = RUNTIME_FILTER_OPTIONS.find(
+        (opt) => opt.value === filters.runtimeFilter
+      );
+      if (runtimeOpt?.gte !== undefined) {
+        params['with_runtime.gte'] = runtimeOpt.gte;
       }
-    } else if (filters.year !== null) {
-      params.primary_release_year = filters.year;
+      if (runtimeOpt?.lte !== undefined) {
+        params['with_runtime.lte'] = runtimeOpt.lte;
+      }
+    }
+    if (!opts.skipDateFilters) {
+      if (filters.year !== null && filters.month !== null) {
+        const yearNum = Number(filters.year);
+        const monthNum = Number(filters.month);
+        if (
+          Number.isFinite(yearNum) &&
+          Number.isFinite(monthNum) &&
+          monthNum >= 1 &&
+          monthNum <= 12
+        ) {
+          const lastDay = String(getLastDayOfMonth(yearNum, monthNum)).padStart(
+            2,
+            '0'
+          );
+          params['primary_release_date.gte'] = `${filters.year}-${filters.month}-01`;
+          params['primary_release_date.lte'] = `${filters.year}-${filters.month}-${lastDay}`;
+        }
+      } else if (filters.year !== null) {
+        params.primary_release_year = filters.year;
+      }
     }
   };
 
@@ -1781,6 +2182,50 @@ export async function queryUSCatalog(options: {
         include_adult: false,
         primary_release_year: filters.year || undefined,
       },
+      signal
+    );
+  } else if (justAddedStreaming) {
+    // "Just Added to Streaming (Last 30 Days)" — major US streaming services (or selected provider)
+    usedDiscoverEndpoint = true;
+    const providerParam =
+      filters.providerId !== null
+        ? resolveProviderIdsParam(filters.providerId, providersCatalog)
+        : MAJOR_US_STREAMING_PROVIDER_IDS;
+
+    const streamingParams: Record<
+      string,
+      string | number | boolean | undefined
+    > = {
+      page,
+      include_adult: false,
+      include_video: false,
+      watch_region: US_REGION,
+      with_watch_monetization_types: 'flatrate|free|ads',
+      with_watch_providers: providerParam,
+      'primary_release_date.gte': thirtyDaysAgoISO,
+      'primary_release_date.lte': todayISO,
+      sort_by: resolveDiscoverSortBy(
+        sortField,
+        sortDirection,
+        'primary_release_date.desc'
+      ),
+    };
+
+    if (section === 'holidays') {
+      const holidayDef =
+        HOLIDAY_CATEGORIES.find((h) => h.id === holidayCategory) ??
+        HOLIDAY_CATEGORIES[0];
+      streamingParams.with_keywords = holidayDef.keywordIds;
+    }
+
+    applyServerDiscoverFilters(streamingParams, {
+      skipDateFilters: true,
+      skipProviderFilter: true,
+    });
+
+    rawMovies = await tmdbFetch<TMDBMovieListResponse>(
+      '/discover/movie',
+      streamingParams,
       signal
     );
   } else if (section === 'holidays') {
@@ -1797,13 +2242,31 @@ export async function queryUSCatalog(options: {
         sort_by: resolveDiscoverSortBy(
           sortField,
           sortDirection,
-          'popularity.desc'
+          'primary_release_date.desc'
         ),
         with_keywords: holidayDef.keywordIds,
-        // Relax vote_count floor when narrowing by genre, streaming service, year, month, or MPAA rating
         'vote_count.gte':
-          sortField === 'rating' ? (filtering ? 20 : 100) : filtering ? undefined : 25,
+          sortField === 'rating'
+            ? filtering
+              ? 20
+              : 100
+            : sortField === 'release_date'
+              ? filtering
+                ? 1
+                : 5
+              : filtering
+                ? undefined
+                : 25,
       };
+
+    if (
+      sortField === 'release_date' &&
+      sortDirection === 'desc' &&
+      !hasExactYearMonth &&
+      (!filters.year || Number(filters.year) >= currentYearNum)
+    ) {
+      holidayParams['primary_release_date.lte'] = todayISO;
+    }
 
     applyServerDiscoverFilters(holidayParams);
 
@@ -1813,26 +2276,83 @@ export async function queryUSCatalog(options: {
       signal
     );
   } else if (section === 'in_theaters') {
-    if (!filtering && !customSorting) {
-      rawMovies = await tmdbFetch<TMDBMovieListResponse>(
-        '/movie/now_playing',
-        { page },
-        signal
-      );
+    if (!filtering && sortField === 'release_date' && sortDirection === 'desc') {
+      // Combine /movie/now_playing?region=US + recent 45-day US theatrical releases sorted newest first
+      usedDiscoverEndpoint = true;
+      enforceClientSort = 'release_date_desc';
+
+      const [nowPlayingRes, recentTheatersRes] = await Promise.all([
+        tmdbFetch<TMDBMovieListResponse>(
+          '/movie/now_playing',
+          { page },
+          signal
+        ).catch(() => ({
+          page,
+          total_pages: 1,
+          total_results: 0,
+          results: [],
+        })),
+        tmdbFetch<TMDBMovieListResponse>(
+          '/discover/movie',
+          {
+            page,
+            include_adult: false,
+            include_video: false,
+            region: US_REGION,
+            watch_region: US_REGION,
+            with_release_type: '2|3',
+            with_original_language: 'en',
+            'primary_release_date.gte': fortyFiveDaysAgoISO,
+            'primary_release_date.lte': todayISO,
+            sort_by: 'primary_release_date.desc',
+            'vote_count.gte': 2,
+          },
+          signal
+        ).catch(() => ({
+          page,
+          total_pages: 1,
+          total_results: 0,
+          results: [],
+        })),
+      ]);
+
+      const mergedRaw: TMDBMovieSummary[] = [];
+      const seenRawIds = new Set<number>();
+      for (const item of [
+        ...(recentTheatersRes.results ?? []),
+        ...(nowPlayingRes.results ?? []),
+      ]) {
+        if (!item || seenRawIds.has(item.id)) continue;
+        if (item.release_date && item.release_date > todayISO) continue;
+        seenRawIds.add(item.id);
+        mergedRaw.push(item);
+      }
+
+      rawMovies = {
+        page,
+        total_pages: Math.max(
+          nowPlayingRes.total_pages || 1,
+          recentTheatersRes.total_pages || 1
+        ),
+        total_results: Math.max(
+          nowPlayingRes.total_results || 0,
+          recentTheatersRes.total_results || 0
+        ),
+        results: mergedRaw,
+      };
     } else {
       usedDiscoverEndpoint = true;
-      const windowStart = addDays(
-        today,
-        filters.providerId !== null ? -90 : -45
-      );
+      const windowStartISO =
+        filters.providerId !== null ? shiftISODate(todayISO, -90) : fortyFiveDaysAgoISO;
+      const windowStartDate = parseISODateUTC(windowStartISO);
       const selectedYearNum = filters.year ? Number(filters.year) : null;
       const yearFitsWindow =
         selectedYearNum === null ||
-        selectedYearNum === today.getFullYear() ||
-        selectedYearNum === windowStart.getFullYear();
+        selectedYearNum === todayDate.getFullYear() ||
+        selectedYearNum === windowStartDate.getFullYear();
       const monthFitsWindow =
         filters.month === null ||
-        doesMonthOverlapRange(filters.month, windowStart, today);
+        doesMonthOverlapRange(filters.month, windowStartDate, todayDate);
 
       const theaterParams: Record<
         string,
@@ -1844,19 +2364,17 @@ export async function queryUSCatalog(options: {
         sort_by: resolveDiscoverSortBy(
           sortField,
           sortDirection,
-          'popularity.desc'
+          'primary_release_date.desc'
         ),
       };
 
-      // Keep theatrical release type unless filtering by a streaming provider (many recent theater/PVOD titles stream via digital)
       if (filters.providerId === null) {
         theaterParams.with_release_type = '2|3';
       }
 
-      // Only apply the rolling theater window when it does not conflict with an explicit Year or Month filter
       if (!hasExactYearMonth && yearFitsWindow && monthFitsWindow) {
-        theaterParams['release_date.gte'] = formatDateISO(windowStart);
-        theaterParams['release_date.lte'] = formatDateISO(today);
+        theaterParams['primary_release_date.gte'] = windowStartISO;
+        theaterParams['primary_release_date.lte'] = todayISO;
       }
 
       applyServerDiscoverFilters(theaterParams);
@@ -1868,24 +2386,82 @@ export async function queryUSCatalog(options: {
       );
     }
   } else if (section === 'coming_soon') {
-    if (!filtering && !customSorting) {
-      rawMovies = await tmdbFetch<TMDBMovieListResponse>(
-        '/movie/upcoming',
-        { page },
-        signal
-      );
+    if (!filtering && sortField === 'release_date' && sortDirection === 'asc') {
+      // Combine /movie/upcoming?region=US + primary_release_date.gte=<tomorrow> sorted soonest first
+      usedDiscoverEndpoint = true;
+      enforceClientSort = 'release_date_asc';
+      minFutureDateISO = tomorrowISO;
+
+      const [upcomingEndpointRes, upcomingDiscoverRes] = await Promise.all([
+        tmdbFetch<TMDBMovieListResponse>(
+          '/movie/upcoming',
+          { page },
+          signal
+        ).catch(() => ({
+          page,
+          total_pages: 1,
+          total_results: 0,
+          results: [],
+        })),
+        tmdbFetch<TMDBMovieListResponse>(
+          '/discover/movie',
+          {
+            page,
+            include_adult: false,
+            include_video: false,
+            region: US_REGION,
+            watch_region: US_REGION,
+            with_release_type: '2|3',
+            with_original_language: 'en',
+            'primary_release_date.gte': tomorrowISO,
+            'primary_release_date.lte': sixMonthsOutISO,
+            sort_by: 'primary_release_date.asc',
+          },
+          signal
+        ).catch(() => ({
+          page,
+          total_pages: 1,
+          total_results: 0,
+          results: [],
+        })),
+      ]);
+
+      const mergedRaw: TMDBMovieSummary[] = [];
+      const seenRawIds = new Set<number>();
+      for (const item of [
+        ...(upcomingEndpointRes.results ?? []),
+        ...(upcomingDiscoverRes.results ?? []),
+      ]) {
+        if (!item || seenRawIds.has(item.id)) continue;
+        if (item.release_date && item.release_date < tomorrowISO) continue;
+        seenRawIds.add(item.id);
+        mergedRaw.push(item);
+      }
+
+      rawMovies = {
+        page,
+        total_pages: Math.max(
+          upcomingEndpointRes.total_pages || 1,
+          upcomingDiscoverRes.total_pages || 1
+        ),
+        total_results: Math.max(
+          upcomingEndpointRes.total_results || 0,
+          upcomingDiscoverRes.total_results || 0
+        ),
+        results: mergedRaw,
+      };
     } else {
       usedDiscoverEndpoint = true;
-      const windowStart = addDays(today, 1);
-      const windowEnd = addDays(today, 180);
+      const windowStartDate = parseISODateUTC(tomorrowISO);
+      const windowEndDate = parseISODateUTC(sixMonthsOutISO);
       const selectedYearNum = filters.year ? Number(filters.year) : null;
       const yearFitsWindow =
         selectedYearNum === null ||
-        (selectedYearNum >= windowStart.getFullYear() &&
-          selectedYearNum <= windowEnd.getFullYear());
+        (selectedYearNum >= windowStartDate.getFullYear() &&
+          selectedYearNum <= windowEndDate.getFullYear());
       const monthFitsWindow =
         filters.month === null ||
-        doesMonthOverlapRange(filters.month, windowStart, windowEnd);
+        doesMonthOverlapRange(filters.month, windowStartDate, windowEndDate);
 
       const upcomingParams: Record<
         string,
@@ -1897,25 +2473,25 @@ export async function queryUSCatalog(options: {
         sort_by: resolveDiscoverSortBy(
           sortField,
           sortDirection,
-          'popularity.desc'
+          'primary_release_date.asc'
         ),
       };
 
-      // Keep theatrical release type unless filtering by a streaming provider (upcoming streaming originals)
       if (filters.providerId === null) {
         upcomingParams.with_release_type = '2|3';
       }
 
-      // Only apply the 180-day upcoming window when it does not conflict with an explicit Year or Month filter
       if (!hasExactYearMonth) {
         if (yearFitsWindow && monthFitsWindow) {
-          upcomingParams['release_date.gte'] = formatDateISO(windowStart);
-          upcomingParams['release_date.lte'] = formatDateISO(windowEnd);
+          upcomingParams['primary_release_date.gte'] = tomorrowISO;
+          upcomingParams['primary_release_date.lte'] = sixMonthsOutISO;
+          minFutureDateISO = tomorrowISO;
         } else if (
           selectedYearNum === null ||
-          selectedYearNum >= today.getFullYear()
+          selectedYearNum >= todayDate.getFullYear()
         ) {
-          upcomingParams['release_date.gte'] = formatDateISO(windowStart);
+          upcomingParams['primary_release_date.gte'] = tomorrowISO;
+          minFutureDateISO = tomorrowISO;
         }
       }
 
@@ -1928,54 +2504,64 @@ export async function queryUSCatalog(options: {
       );
     }
   } else {
-    if (!filtering && !customSorting) {
-      const endpointMap: Record<BrowseTabId, string> = {
-        popular: '/movie/popular',
-        now_playing: '/movie/now_playing',
-        upcoming: '/movie/upcoming',
-        top_rated: '/movie/top_rated',
-      };
-      rawMovies = await tmdbFetch<TMDBMovieListResponse>(
-        endpointMap[browseTab],
-        { page },
-        signal
-      );
-    } else {
-      usedDiscoverEndpoint = true;
-      const discoverParams: Record<
-        string,
-        string | number | boolean | undefined
-      > = {
-        page,
-        include_adult: false,
-        include_video: false,
-      };
+    // Discover tab: default Release Date (Newest First) with primary_release_date.lte=<today>
+    usedDiscoverEndpoint = true;
+    const discoverParams: Record<
+      string,
+      string | number | boolean | undefined
+    > = {
+      page,
+      include_adult: false,
+      include_video: false,
+    };
 
-      if (sortField === 'rating' || browseTab === 'top_rated') {
-        discoverParams.sort_by = resolveDiscoverSortBy(
-          sortField === 'popularity' && browseTab === 'top_rated'
-            ? 'rating'
-            : sortField,
-          sortDirection,
-          'vote_average.desc'
-        );
-        discoverParams['vote_count.gte'] = filtering ? 50 : 300;
-      } else {
-        discoverParams.sort_by = resolveDiscoverSortBy(
-          sortField,
-          sortDirection,
-          'popularity.desc'
-        );
+    if (sortField === 'rating' || (browseTab === 'top_rated' && sortField === 'popularity')) {
+      discoverParams.sort_by = resolveDiscoverSortBy(
+        sortField === 'popularity' && browseTab === 'top_rated'
+          ? 'rating'
+          : sortField,
+        sortDirection,
+        'vote_average.desc'
+      );
+      discoverParams['vote_count.gte'] = filtering ? 50 : 300;
+    } else if (sortField === 'release_date') {
+      discoverParams.sort_by = resolveDiscoverSortBy(
+        'release_date',
+        sortDirection,
+        'primary_release_date.desc'
+      );
+      if (
+        sortDirection === 'desc' &&
+        !hasExactYearMonth &&
+        (!filters.year || Number(filters.year) >= currentYearNum)
+      ) {
+        discoverParams['primary_release_date.lte'] = todayISO;
       }
-
-      applyServerDiscoverFilters(discoverParams);
-
-      rawMovies = await tmdbFetch<TMDBMovieListResponse>(
-        '/discover/movie',
-        discoverParams,
-        signal
+      // Keep real theatrical/streaming releases at the top without 0-vote stubs
+      discoverParams['vote_count.gte'] =
+        filters.providerId !== null
+          ? 1
+          : sortDirection === 'asc'
+            ? 10
+            : 5;
+    } else {
+      discoverParams.sort_by = resolveDiscoverSortBy(
+        sortField,
+        sortDirection,
+        'popularity.desc'
       );
+      if (!hasExactYearMonth && !filters.year) {
+        discoverParams['primary_release_date.lte'] = todayISO;
+      }
     }
+
+    applyServerDiscoverFilters(discoverParams);
+
+    rawMovies = await tmdbFetch<TMDBMovieListResponse>(
+      '/discover/movie',
+      discoverParams,
+      signal
+    );
   }
 
   const rawList = rawMovies.results ?? [];
@@ -2003,14 +2589,26 @@ export async function queryUSCatalog(options: {
     8,
     (item) =>
       fetchEnrichedMovieById(item.id, signal, {
-        allowTBA: section === 'coming_soon',
+        allowTBA: section === 'coming_soon' && !minFutureDateISO,
         allowDiscoverFallback: usedDiscoverEndpoint,
         preferredCertification: filters.contentRating,
       })
   );
 
+  // Enforce strict English-only when a non-Netflix/Prime provider is selected, or on All-Services /discover/movie queries
+  // (while keeping the verified Netflix/Prime English-audio exception for Netflix/Prime, In Theaters, Coming Soon, and TMDB Search).
+  const strictEnglishOnly =
+    isOtherProviderSelected ||
+    (usedDiscoverEndpoint &&
+      !isNetflixOrPrimeSelected &&
+      trimmedQuery.length === 0 &&
+      section !== 'in_theaters' &&
+      section !== 'coming_soon');
+
   let usMovies: EnrichedMovie[] = enrichedOrNull.filter(
-    (movie): movie is MovieDetails => movie !== null
+    (movie): movie is MovieDetails =>
+      movie !== null &&
+      passesEnglishOrNetflixPrimeRule(movie, strictEnglishOnly)
   );
 
   const seen = new Set<string>();
@@ -2020,14 +2618,17 @@ export async function queryUSCatalog(options: {
     return true;
   });
 
+  if (minFutureDateISO) {
+    usMovies = usMovies.filter(
+      (m) => Boolean(m.usReleaseDate) && m.usReleaseDate >= minFutureDateISO!
+    );
+  }
+
   if (trimmedQuery.length > 0 && filtering) {
     usMovies = usMovies.filter((m) =>
       matchesClientFilters(m, filters, providersCatalog)
     );
   } else if (usedDiscoverEndpoint) {
-    // TMDB /discover/movie already applied with_genres, with_watch_providers,
-    // primary_release_year / primary_release_date.gte+lte, and certification_country=US&certification server-side.
-    // Keep all valid US matches without falsely dropping global-vs-US date boundary titles.
     if (filters.contentRating !== null) {
       usMovies = usMovies
         .filter(
@@ -2039,20 +2640,42 @@ export async function queryUSCatalog(options: {
             : m
         );
     }
-    if (filters.year !== null) {
+    if (!justAddedStreaming && filters.year !== null) {
       usMovies = usMovies.filter(
         (m) =>
           m.usReleaseYear === filters.year ||
           rawReleaseYearById.get(m.id) === filters.year
       );
     }
-    if (filters.month !== null) {
+    if (!justAddedStreaming && filters.month !== null) {
       usMovies = usMovies.filter(
         (m) =>
           extractMonthMM(m.usReleaseDate) === filters.month ||
           rawReleaseMonthById.get(m.id) === filters.month
       );
     }
+    if (filters.runtimeFilter) {
+      usMovies = usMovies.filter((m) =>
+        matchesRuntimeFilter(
+          m.runtime ?? getCachedMovieRuntime(m.id) ?? null,
+          filters.runtimeFilter
+        )
+      );
+    }
+  }
+
+  if (enforceClientSort === 'release_date_desc') {
+    usMovies.sort((a, b) =>
+      (b.usReleaseDate || '0000-00-00').localeCompare(
+        a.usReleaseDate || '0000-00-00'
+      )
+    );
+  } else if (enforceClientSort === 'release_date_asc') {
+    usMovies.sort((a, b) =>
+      (a.usReleaseDate || '9999-99-99').localeCompare(
+        b.usReleaseDate || '9999-99-99'
+      )
+    );
   }
 
   return {

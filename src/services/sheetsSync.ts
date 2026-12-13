@@ -22,6 +22,10 @@ import {
   normalizeFolderItems,
 } from './folderStorage';
 import {
+  DEFAULT_CALENDAR_BIRTHDAYS,
+  normalizeBirthdayMatchKey,
+} from '../utils/calendarDates';
+import {
   cacheMovieRuntime,
   getCachedMovieRuntime,
   makeItemKey,
@@ -146,6 +150,7 @@ export function serializeFoldersToSheetPayload(
     name: b.name,
     month: b.month,
     day: b.day,
+    ...(typeof b.startYear === 'number' ? { startYear: b.startYear } : {}),
     createdAt: b.createdAt,
   }));
 
@@ -155,10 +160,13 @@ export function serializeFoldersToSheetPayload(
     opponent: g.opponent,
     location: g.location,
     kickoffTime: g.kickoffTime,
+    ...(g.score ? { score: g.score } : {}),
+    ...(g.status ? { status: g.status } : {}),
     createdAt: g.createdAt,
     ...(g.source ? { source: g.source } : {}),
     ...(g.espnEventId ? { espnEventId: g.espnEventId } : {}),
     ...(g.seasonType ? { seasonType: g.seasonType } : {}),
+    ...(typeof g.watched === 'boolean' ? { watched: g.watched } : {}),
     ...(g.deleted ? { deleted: true } : {}),
   }));
 
@@ -272,6 +280,35 @@ export function deserializeCalendarFromSheetPayload(
       };
     });
   }
+
+  // Preserve local or default startYear on birthdays if remote sheet schema omits startYear
+  const localStartYearById = new Map<string, number>();
+  const localStartYearByMatchKey = new Map<string, number>();
+  for (const seed of DEFAULT_CALENDAR_BIRTHDAYS) {
+    localStartYearById.set(seed.id, seed.startYear);
+    localStartYearByMatchKey.set(
+      normalizeBirthdayMatchKey(seed.name, seed.month, seed.day),
+      seed.startYear
+    );
+  }
+  for (const existing of existingCalendar.birthdays) {
+    if (typeof existing.startYear === 'number') {
+      localStartYearById.set(existing.id, existing.startYear);
+      localStartYearByMatchKey.set(
+        normalizeBirthdayMatchKey(existing.name, existing.month, existing.day),
+        existing.startYear
+      );
+    }
+  }
+  hydrated.birthdays = hydrated.birthdays.map((b) => {
+    if (typeof b.startYear === 'number') return b;
+    const recovered =
+      localStartYearById.get(b.id) ??
+      localStartYearByMatchKey.get(
+        normalizeBirthdayMatchKey(b.name, b.month, b.day)
+      );
+    return typeof recovered === 'number' ? { ...b, startYear: recovered } : b;
+  });
 
   return hydrated;
 }

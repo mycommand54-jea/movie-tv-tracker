@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRightLeft,
   Cake,
   CalendarDays,
   Check,
@@ -19,7 +20,11 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { getPosterUrl } from '../config/tmdb';
+import {
+  getPosterUrl,
+  matchesRuntimeFilter,
+  RUNTIME_FILTER_OPTIONS,
+} from '../config/tmdb';
 import {
   formatRuntime,
   formatUSDate,
@@ -34,6 +39,7 @@ import type {
   CuratedStreamingProvider,
   EnrichedMovie,
   FilterState,
+  RuntimeFilterId,
   ScheduledDayPlan,
   ScheduledMovieSlot,
   TvmazeShow,
@@ -42,18 +48,27 @@ import type {
 import {
   buildFolderRuntimeMap,
   calculateDayTotalRuntime,
+  calculateDayWatchedAndPlannedRuntime,
   computeNextEpisodeForShowInDay,
+  estimateMarathonEndTime,
   formatBearsGameLabel,
+  formatBearsMatchupLine,
   formatLongCalendarDate,
+  formatShortCalendarDate,
   formatTotalMarathonRuntime,
+  getBearsBadgeSubline,
   getBearsGamesForDate,
+  getBearsSublineColorClass,
   getRecommendedFolderIdForDate,
   getShowAirDayMatchScore,
   getSpecialBadgesForDate,
-  isCalendarMovieDay,
+  isBearsGameCountedAsWatched,
   pickAutoFillMoviesForDate,
   resolveDayShows,
+  resolveShowSlotRuntime,
   resolveSlotRuntime,
+  resolveUnifiedDaySlots,
+  shiftDateKeyByDays,
 } from '../utils/calendarDates';
 
 interface CalendarDayModalProps {
@@ -86,8 +101,12 @@ interface CalendarDayModalProps {
   ) => void;
   onToggleShowSlotWatched: (dateKey: string, slotIndex: number) => void;
   onClearShowSlot: (dateKey: string, slotIndex: number) => void;
-  onSwitchDayToMovies: (dateKey: string) => void;
-  onSwitchDayToShows: (dateKey: string) => void;
+  onMoveCalendarItem: (
+    kind: 'movie' | 'show',
+    fromDateKey: string,
+    fromSlotIndex: number,
+    toDateKey: string
+  ) => boolean;
   onAutoFillDay: (
     dateKey: string,
     picks: Array<{ movie: EnrichedMovie; sourceFolderId?: string }>
@@ -97,7 +116,8 @@ interface CalendarDayModalProps {
     date: string,
     opponent: string,
     location: BearsGameLocation,
-    kickoffTime: string
+    kickoffTime: string,
+    score?: string
   ) => void;
   onUpdateBearsGame: (
     gameId: string,
@@ -106,8 +126,10 @@ interface CalendarDayModalProps {
       opponent: string;
       location: BearsGameLocation;
       kickoffTime: string;
+      score?: string;
     }
   ) => void;
+  onToggleBearsGameWatched: (gameId: string) => void;
   onDeleteBearsGame: (gameId: string) => void;
   onSelectMovie: (movie: EnrichedMovie) => void;
   onNotify: (message: string) => void;
@@ -120,7 +142,25 @@ const EMPTY_FILTERS: FilterState = {
   year: null,
   month: null,
   holidayTag: null,
+  runtimeFilter: null,
 };
+
+const MARATHON_START_TIME_STORAGE_KEY = 'reeltrack_marathon_start_time_v1';
+const DEFAULT_MARATHON_START_TIME = '18:00';
+const DEFAULT_TV_EPISODE_MINUTES = 45;
+
+function loadStoredMarathonStartTime(): string {
+  if (typeof window === 'undefined') return DEFAULT_MARATHON_START_TIME;
+  try {
+    const raw = window.localStorage.getItem(MARATHON_START_TIME_STORAGE_KEY);
+    if (raw && /^\d{2}:\d{2}$/.test(raw)) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_MARATHON_START_TIME;
+}
 
 interface ShowFolderFilterOption {
   id: string;
@@ -212,24 +252,52 @@ export function CalendarDayModal({
   onUpdateShowSlotEpisode,
   onToggleShowSlotWatched,
   onClearShowSlot,
-  onSwitchDayToMovies,
-  onSwitchDayToShows,
+  onMoveCalendarItem,
   onAutoFillDay,
   onMarkSlotWatched,
   onAddBearsGame,
   onUpdateBearsGame,
+  onToggleBearsGameWatched,
   onDeleteBearsGame,
   onSelectMovie,
   onNotify,
 }: CalendarDayModalProps) {
   const [activeSlotIdx, setActiveSlotIdx] = useState<number>(0);
-  const [activeShowSlotIdx, setActiveShowSlotIdx] = useState<number>(0);
+  const [pickerKind, setPickerKind] = useState<'movie' | 'show'>('movie');
   const [pickerTab, setPickerTab] = useState<'folders' | 'tmdb'>('folders');
   const [selectedFolderFilter, setSelectedFolderFilter] =
     useState<string>('want');
   const [folderQuery, setFolderQuery] = useState('');
+  const [runtimeFilter, setRuntimeFilter] = useState<RuntimeFilterId | null>(
+    null
+  );
+  const [showAlreadyScheduled, setShowAlreadyScheduled] = useState(false);
   const [showQuery, setShowQuery] = useState('');
   const [showFolderFilter, setShowFolderFilter] = useState<string>('all');
+
+  // Inline "Move to Date..." state for touch-friendly moving of any movie or TV show slot
+  const [movingSlotTarget, setMovingSlotTarget] = useState<{
+    kind: 'movie' | 'show';
+    slotIdx: number;
+  } | null>(null);
+  const [moveToDateValue, setMoveToDateValue] = useState<string>('');
+  const [marathonStartTime, setMarathonStartTime] = useState<string>(() =>
+    loadStoredMarathonStartTime()
+  );
+
+  function handleChangeMarathonStartTime(nextValue: string) {
+    const safeValue = /^\d{2}:\d{2}$/.test(nextValue)
+      ? nextValue
+      : DEFAULT_MARATHON_START_TIME;
+    setMarathonStartTime(safeValue);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(MARATHON_START_TIME_STORAGE_KEY, safeValue);
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  }
 
   // Inline Chicago Bears Game add/edit state
   const [isBearsFormOpen, setIsBearsFormOpen] = useState(false);
@@ -241,6 +309,7 @@ export function CalendarDayModal({
   const [bearsLocation, setBearsLocation] =
     useState<BearsGameLocation>('home');
   const [bearsKickoff, setBearsKickoff] = useState('12:00 PM');
+  const [bearsScore, setBearsScore] = useState('');
 
   // Live US TMDB search state
   const [tmdbQuery, setTmdbQuery] = useState('');
@@ -271,20 +340,25 @@ export function CalendarDayModal({
     [dateKey, bearsGames]
   );
 
-  const isMovieDay = useMemo(
-    () => isCalendarMovieDay(badges, plan),
-    [badges, plan]
-  );
-
-  const isRegularWeekday = badges.length === 0;
+  const isSpecialMarathonDay = badges.length > 0;
 
   const showSlots = useMemo(
     () => (dateKey ? resolveDayShows(plan, activeShows) : [null, null, null]),
     [dateKey, plan, activeShows]
   );
 
-  const scheduledShowCount = showSlots.filter(Boolean).length;
-  const watchedShowCount = showSlots.filter((s) => Boolean(s?.watched)).length;
+  const unifiedSlots = useMemo(
+    () =>
+      dateKey ? resolveUnifiedDaySlots(plan, activeShows) : [null, null, null],
+    [dateKey, plan, activeShows]
+  );
+
+  const scheduledShowCount = unifiedSlots.filter(
+    (s) => s?.kind === 'show'
+  ).length;
+  const watchedShowCount = unifiedSlots.filter(
+    (s) => s?.kind === 'show' && Boolean(s.slot.watched)
+  ).length;
 
   const liveShowById = useMemo(
     () => new Map<number, TvmazeShow>(activeShows.map((s) => [s.id, s])),
@@ -369,26 +443,28 @@ export function CalendarDayModal({
   // Reset picker defaults whenever a new date is opened
   useEffect(() => {
     if (!dateKey) return;
-    const currentSlots = [
-      plan?.slots[0] ?? null,
-      plan?.slots[1] ?? null,
-      plan?.slots[2] ?? null,
-    ];
-    const firstEmpty = currentSlots.findIndex((s) => !s);
+    const currentUnified = resolveUnifiedDaySlots(plan, activeShows);
+    const firstEmpty = currentUnified.findIndex((s) => !s);
     setActiveSlotIdx(firstEmpty === -1 ? 0 : firstEmpty);
 
-    const currentShowSlots = [
-      plan?.showSlots?.[0] ?? null,
-      plan?.showSlots?.[1] ?? null,
-      plan?.showSlots?.[2] ?? null,
-    ];
-    const firstEmptyShow = currentShowSlots.findIndex((s) => !s);
-    setActiveShowSlotIdx(firstEmptyShow === -1 ? 0 : firstEmptyShow);
+    const hasMoviesNow = currentUnified.some((s) => s?.kind === 'movie');
+    const hasShowsNow = currentUnified.some((s) => s?.kind === 'show');
+    if (badges.length > 0) {
+      setPickerKind('movie');
+    } else if (hasShowsNow && !hasMoviesNow) {
+      setPickerKind('show');
+    } else {
+      setPickerKind('movie');
+    }
 
     setPickerTab('folders');
     setFolderQuery('');
+    setRuntimeFilter(null);
+    setShowAlreadyScheduled(false);
     setShowQuery('');
     setShowFolderFilter('all');
+    setMovingSlotTarget(null);
+    setMoveToDateValue('');
     setTmdbQuery('');
     setDebouncedTmdbQuery('');
     setTmdbResults([]);
@@ -399,6 +475,7 @@ export function CalendarDayModal({
     setBearsOpponent('');
     setBearsLocation('home');
     setBearsKickoff('12:00 PM');
+    setBearsScore('');
 
     const recFolder = folders.find((f) => f.id === recommendation.folderId);
     if (recFolder && recFolder.items.length > 0) {
@@ -447,7 +524,10 @@ export function CalendarDayModal({
       browseTab: 'popular',
       holidayCategory: 'all',
       query: debouncedTmdbQuery,
-      filters: EMPTY_FILTERS,
+      filters: {
+        ...EMPTY_FILTERS,
+        runtimeFilter,
+      },
       sortField: 'popularity',
       sortDirection: 'desc',
       page: 1,
@@ -471,7 +551,7 @@ export function CalendarDayModal({
       });
 
     return () => controller.abort();
-  }, [dateKey, pickerTab, debouncedTmdbQuery, providers]);
+  }, [dateKey, pickerTab, debouncedTmdbQuery, providers, runtimeFilter]);
 
   const scheduledDayKeys = useMemo(() => {
     const set = new Set<string>();
@@ -481,22 +561,83 @@ export function CalendarDayModal({
     return set;
   }, [slots]);
 
-  const scheduledCount = slots.filter(Boolean).length;
-  const watchedCount = slots.filter(
-    (s) => s && (s.watched || watchedKeys.has(s.itemKey))
+  // Index every movie scheduled on ANY date across the calendar so picker hides duplicates by default
+  const scheduledAcrossCalendar = useMemo(() => {
+    const byItemKey = new Map<string, string>();
+    const byMovieId = new Map<number, string>();
+    for (const [dKey, dayPlan] of Object.entries(scheduledDates)) {
+      for (const s of dayPlan.slots) {
+        if (!s) continue;
+        if (!byItemKey.has(s.itemKey) || dKey === dateKey) {
+          byItemKey.set(s.itemKey, dKey);
+        }
+        if (s.movieId > 0 && (!byMovieId.has(s.movieId) || dKey === dateKey)) {
+          byMovieId.set(s.movieId, dKey);
+        }
+      }
+    }
+    return { byItemKey, byMovieId };
+  }, [scheduledDates, dateKey]);
+
+  const scheduledMovieCount = unifiedSlots.filter(
+    (s) => s?.kind === 'movie'
   ).length;
+  const watchedMovieCount = unifiedSlots.filter(
+    (s) =>
+      s?.kind === 'movie' &&
+      (s.slot.watched || watchedKeys.has(s.slot.itemKey))
+  ).length;
+  const totalScheduledCount = scheduledMovieCount + scheduledShowCount;
+  const totalWatchedCount = watchedMovieCount + watchedShowCount;
+  const openSlotCount = 3 - totalScheduledCount;
 
   const folderRuntimeByKey = useMemo(
     () => buildFolderRuntimeMap(folders),
     [folders]
   );
 
-  const totalMarathonMinutes = useMemo(
+  const movieRuntimeMinutes = useMemo(
     () => calculateDayTotalRuntime(slots, folderRuntimeByKey),
     [slots, folderRuntimeByKey]
   );
 
-  const formattedTotalRuntime = formatTotalMarathonRuntime(totalMarathonMinutes);
+  const showRuntimeMinutes = useMemo(
+    () =>
+      showSlots.reduce(
+        (sum, s) => sum + (s ? resolveShowSlotRuntime(s) : 0),
+        0
+      ),
+    [showSlots]
+  );
+  const totalMarathonMinutes = movieRuntimeMinutes + showRuntimeMinutes;
+
+  const dayWatchSummary = useMemo(
+    () =>
+      calculateDayWatchedAndPlannedRuntime({
+        movieSlots: slots,
+        showSlots,
+        bearsGames: dayBearsGames,
+        folderRuntimeByKey,
+      }),
+    [slots, showSlots, dayBearsGames, folderRuntimeByKey]
+  );
+
+  const formattedWatchedToday = formatTotalMarathonRuntime(
+    dayWatchSummary.watchedMinutes
+  );
+
+  const formattedTotalRuntime =
+    totalScheduledCount > 0
+      ? formatTotalMarathonRuntime(totalMarathonMinutes)
+      : null;
+
+  const estimatedEndTime = useMemo(
+    () =>
+      totalMarathonMinutes > 0
+        ? estimateMarathonEndTime(marathonStartTime, totalMarathonMinutes)
+        : null,
+    [marathonStartTime, totalMarathonMinutes]
+  );
 
   // Build filtered folder candidate list
   const folderCandidates = useMemo(() => {
@@ -545,14 +686,73 @@ export function CalendarDayModal({
     }
 
     const q = folderQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (c) =>
+    return list.filter((c) => {
+      if (runtimeFilter) {
+        const resolvedRuntime =
+          typeof c.movie.runtime === 'number' && c.movie.runtime > 0
+            ? c.movie.runtime
+            : getCachedMovieRuntime(c.movie.id) ?? null;
+        if (!matchesRuntimeFilter(resolvedRuntime, runtimeFilter)) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
         c.movie.title.toLowerCase().includes(q) ||
         c.holiday.toLowerCase().includes(q) ||
         c.folderName.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    folders,
+    selectedFolderFilter,
+    folderQuery,
+    runtimeFilter,
+    recommendation.holidayTag,
+  ]);
+
+  const visibleFolderCandidates = useMemo(() => {
+    if (showAlreadyScheduled) return folderCandidates;
+    return folderCandidates.filter(
+      (c) =>
+        !scheduledAcrossCalendar.byItemKey.has(c.movie.itemKey) &&
+        !scheduledAcrossCalendar.byMovieId.has(c.movie.id)
     );
-  }, [folders, selectedFolderFilter, folderQuery, recommendation.holidayTag]);
+  }, [folderCandidates, showAlreadyScheduled, scheduledAcrossCalendar]);
+
+  const hiddenFolderScheduledCount =
+    folderCandidates.length - visibleFolderCandidates.length;
+
+  const runtimeFilteredTmdbResults = useMemo(() => {
+    if (!runtimeFilter) return tmdbResults;
+    return tmdbResults.filter((m) =>
+      matchesRuntimeFilter(
+        m.runtime ?? getCachedMovieRuntime(m.id) ?? null,
+        runtimeFilter
+      )
+    );
+  }, [tmdbResults, runtimeFilter]);
+
+  const visibleTmdbResults = useMemo(() => {
+    if (showAlreadyScheduled) return runtimeFilteredTmdbResults;
+    return runtimeFilteredTmdbResults.filter(
+      (m) =>
+        !scheduledAcrossCalendar.byItemKey.has(m.itemKey) &&
+        !scheduledAcrossCalendar.byMovieId.has(m.id)
+    );
+  }, [
+    runtimeFilteredTmdbResults,
+    showAlreadyScheduled,
+    scheduledAcrossCalendar,
+  ]);
+
+  const hiddenTmdbScheduledCount =
+    runtimeFilteredTmdbResults.length - visibleTmdbResults.length;
+
+  const activeHiddenScheduledCount =
+    pickerTab === 'folders'
+      ? hiddenFolderScheduledCount
+      : hiddenTmdbScheduledCount;
 
   // Filtered TVmaze shows candidate list for TV Show Days
   const filteredShowCandidates = useMemo(() => {
@@ -571,32 +771,47 @@ export function CalendarDayModal({
 
   if (!dateKey) return null;
 
+  function getScheduledDateForMovie(movie: EnrichedMovie): string | null {
+    return (
+      scheduledAcrossCalendar.byItemKey.get(movie.itemKey) ??
+      scheduledAcrossCalendar.byMovieId.get(movie.id) ??
+      null
+    );
+  }
+
+  function handleOpenMoveSlot(kind: 'movie' | 'show', slotIdx: number) {
+    if (!dateKey) return;
+    if (
+      movingSlotTarget?.kind === kind &&
+      movingSlotTarget.slotIdx === slotIdx
+    ) {
+      setMovingSlotTarget(null);
+      return;
+    }
+    setMovingSlotTarget({ kind, slotIdx });
+    setMoveToDateValue(shiftDateKeyByDays(dateKey, 1));
+  }
+
+  function handleConfirmMoveSlot(kind: 'movie' | 'show', slotIdx: number) {
+    if (!dateKey || !moveToDateValue.trim()) return;
+    const moved = onMoveCalendarItem(kind, dateKey, slotIdx, moveToDateValue);
+    if (moved) {
+      setMovingSlotTarget(null);
+      setMoveToDateValue('');
+    }
+  }
+
   function handleAssignShow(show: TvmazeShow) {
     if (!dateKey) return;
-    onSetShowSlot(dateKey, activeShowSlotIdx, show);
+    onSetShowSlot(dateKey, activeSlotIdx, show);
 
-    // Advance selection automatically to the next open show slot for fast 1-2-3 entry
-    const simulated = [...showSlots];
-    const nextEp = computeNextEpisodeForShowInDay(
-      show,
-      simulated,
-      activeShowSlotIdx
+    // Advance selection automatically to the next open unified slot for fast 1-2-3 mixed entry
+    const simulatedFilled = unifiedSlots.map((entry, idx) =>
+      idx === activeSlotIdx ? true : Boolean(entry)
     );
-    simulated[activeShowSlotIdx] = {
-      slotId: `${dateKey}-slot${activeShowSlotIdx}-pending`,
-      showId: show.id,
-      name: show.name,
-      imageMedium: show.imageMedium,
-      network: show.network,
-      status: show.status,
-      season: nextEp.season,
-      episode: nextEp.episode,
-      rating: show.rating,
-      watched: false,
-    };
-    const nextOpen = simulated.findIndex((s) => !s);
+    const nextOpen = simulatedFilled.findIndex((filled) => !filled);
     if (nextOpen !== -1) {
-      setActiveShowSlotIdx(nextOpen);
+      setActiveSlotIdx(nextOpen);
     }
   }
 
@@ -604,20 +819,15 @@ export function CalendarDayModal({
     if (!dateKey) return;
     onSetSlot(dateKey, activeSlotIdx, movie, sourceFolderId);
 
-    // Advance selection automatically to the next open slot for fast 3-movie queueing
-    const simulated = [...slots];
-    simulated[activeSlotIdx] = {
-      movieId: movie.id,
-      itemKey: movie.itemKey,
-      title: movie.title,
-      posterPath: movie.posterPath,
-      usReleaseDate: movie.usReleaseDate,
-      mpaRating: movie.mpaRating,
-      voteAverage: movie.voteAverage,
-      runtime: movie.runtime ?? getCachedMovieRuntime(movie.id) ?? null,
-      watched: watchedKeys.has(movie.itemKey),
-    };
-    const nextOpen = simulated.findIndex((s) => !s);
+    // Advance selection automatically to the next open unified slot for fast 1-2-3 entry
+    const simulatedFilled = unifiedSlots.map((entry, idx) => {
+      if (idx === activeSlotIdx) return true;
+      if (entry?.kind === 'movie' && entry.slot.itemKey === movie.itemKey) {
+        return false;
+      }
+      return Boolean(entry);
+    });
+    const nextOpen = simulatedFilled.findIndex((filled) => !filled);
     if (nextOpen !== -1) {
       setActiveSlotIdx(nextOpen);
     }
@@ -625,9 +835,8 @@ export function CalendarDayModal({
 
   function handleAutoFill() {
     if (!dateKey) return;
-    const emptyCount = slots.filter((s) => !s).length;
-    if (emptyCount === 0) {
-      onNotify('All 3 movie slots are already filled for this date');
+    if (openSlotCount === 0) {
+      onNotify('All 3 slots are already filled for this date');
       return;
     }
 
@@ -637,7 +846,7 @@ export function CalendarDayModal({
       scheduledDates,
       birthdays,
       alreadyInDayKeys: scheduledDayKeys,
-      neededCount: emptyCount,
+      neededCount: openSlotCount,
     });
 
     if (picks.length === 0) {
@@ -662,6 +871,7 @@ export function CalendarDayModal({
     setBearsOpponent('');
     setBearsLocation('home');
     setBearsKickoff('12:00 PM');
+    setBearsScore('');
     setIsBearsFormOpen(true);
   }
 
@@ -671,6 +881,7 @@ export function CalendarDayModal({
     setBearsOpponent(game.opponent);
     setBearsLocation(game.location);
     setBearsKickoff(game.kickoffTime);
+    setBearsScore(game.score ?? '');
     setIsBearsFormOpen(true);
   }
 
@@ -681,6 +892,7 @@ export function CalendarDayModal({
     setBearsOpponent('');
     setBearsLocation('home');
     setBearsKickoff('12:00 PM');
+    setBearsScore('');
   }
 
   function handleSaveBearsGame(e: React.FormEvent) {
@@ -689,6 +901,7 @@ export function CalendarDayModal({
     const trimmedDate = bearsDate.trim();
     if (!trimmedOpp || !/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) return;
     const safeKickoff = bearsKickoff.trim() || 'TBD';
+    const trimmedScore = bearsScore.trim();
 
     if (editingBearsGameId) {
       onUpdateBearsGame(editingBearsGameId, {
@@ -696,9 +909,16 @@ export function CalendarDayModal({
         opponent: trimmedOpp,
         location: bearsLocation,
         kickoffTime: safeKickoff,
+        score: trimmedScore,
       });
     } else {
-      onAddBearsGame(trimmedDate, trimmedOpp, bearsLocation, safeKickoff);
+      onAddBearsGame(
+        trimmedDate,
+        trimmedOpp,
+        bearsLocation,
+        safeKickoff,
+        trimmedScore
+      );
     }
     handleCancelBearsForm();
   }
@@ -729,89 +949,143 @@ export function CalendarDayModal({
             </div>
 
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
-              {isMovieDay ? (
-                <>
-                  {badges.map((b, i) => (
-                    <span
-                      key={`${b.kind}-${i}`}
-                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] ${
-                        b.kind === 'birthday'
-                          ? 'border-rose-800 bg-rose-700 text-white font-semibold'
-                          : b.kind === 'holiday'
-                            ? 'border-amber-700 bg-amber-400 text-black font-bold'
-                            : b.kind === 'fifteenth'
-                              ? 'border-purple-800 bg-purple-700 text-white font-semibold'
-                              : 'border-blue-800 bg-blue-700 text-white font-semibold'
-                      }`}
-                    >
-                      {b.kind === 'birthday' && (
-                        <Cake className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      {b.kind === 'holiday' && (
-                        <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      <span>{b.label}</span>
-                    </span>
-                  ))}
-                  {badges.length === 0 && (
-                    <span className="inline-flex items-center gap-1 rounded border border-blue-800 bg-blue-700 px-2 py-0.5 text-[11px] font-semibold text-white">
-                      <Film className="h-3 w-3" aria-hidden="true" />
-                      <span>Custom Movie Marathon</span>
-                    </span>
-                  )}
-                  <span className="font-mono font-bold tabular-nums text-black">
-                    {scheduledCount}/3 Scheduled
-                  </span>
-                  {watchedCount > 0 && (
-                    <>
-                      <span className="text-slate-500">·</span>
-                      <span className="rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-white">
-                        {watchedCount}/3 Watched
-                      </span>
-                    </>
-                  )}
-                  {formattedTotalRuntime && (
-                    <>
-                      <span className="text-slate-500">·</span>
-                      <span className="inline-flex items-center gap-1 rounded border border-slate-500 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-black">
-                        <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        <span>
-                          Total Marathon Runtime: {formattedTotalRuntime}
-                        </span>
-                      </span>
-                    </>
-                  )}
-                </>
-              ) : (
-                <>
-                  <span className="inline-flex items-center gap-1 rounded border border-slate-900 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-white">
-                    <Tv className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>TV Show Day</span>
-                  </span>
-                  <span className="text-slate-500">·</span>
-                  <span className="font-mono font-bold tabular-nums text-black">
-                    {scheduledShowCount}/3 Scheduled
-                  </span>
-                  {watchedShowCount > 0 && (
-                    <>
-                      <span className="text-slate-500">·</span>
-                      <span className="rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-white">
-                        {watchedShowCount}/3 Watched
-                      </span>
-                    </>
-                  )}
-                </>
-              )}
-              {dayBearsGames.map((game) => (
+              {badges.map((b, i) => (
                 <span
-                  key={game.id}
-                  className="inline-flex items-center gap-1 rounded border-l-4 border-[#C83803] bg-[#0B162A] px-2 py-0.5 text-[11px] font-bold text-white"
+                  key={`${b.kind}-${i}`}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] ${
+                    b.kind === 'birthday'
+                      ? 'border-rose-800 bg-rose-700 text-white font-semibold'
+                      : b.kind === 'holiday'
+                        ? 'border-amber-700 bg-amber-400 text-black font-bold'
+                        : b.kind === 'fifteenth'
+                          ? 'border-purple-800 bg-purple-700 text-white font-semibold'
+                          : 'border-blue-800 bg-blue-700 text-white font-semibold'
+                  }`}
                 >
-                  <span aria-hidden="true">🏈</span>
-                  <span>{formatBearsGameLabel(game)}</span>
+                  {b.kind === 'birthday' && (
+                    <Cake className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {b.kind === 'holiday' && (
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>{b.label}</span>
                 </span>
               ))}
+              {!isSpecialMarathonDay && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold text-white ${
+                    scheduledMovieCount > 0 && scheduledShowCount === 0
+                      ? 'border-blue-800 bg-blue-700'
+                      : 'border-slate-900 bg-slate-900'
+                  }`}
+                >
+                  {scheduledMovieCount > 0 && scheduledShowCount === 0 ? (
+                    <Film className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Tv className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {scheduledMovieCount > 0 && scheduledShowCount > 0
+                      ? 'Movies & TV Shows'
+                      : scheduledShowCount > 0
+                        ? 'TV Shows'
+                        : scheduledMovieCount > 0
+                          ? 'Movies'
+                          : 'Movies or TV Shows'}
+                  </span>
+                </span>
+              )}
+              <span className="font-mono font-bold tabular-nums text-black">
+                {totalScheduledCount}/3 Scheduled
+              </span>
+              {totalWatchedCount > 0 && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  <span className="rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-white">
+                    {totalWatchedCount}/3 Watched
+                  </span>
+                </>
+              )}
+              {dayBearsGames.map((game) => {
+                const subline = getBearsBadgeSubline(game);
+                const sublineColor = getBearsSublineColorClass(subline.tone);
+                return (
+                  <span
+                    key={game.id}
+                    className="inline-flex items-center gap-1.5 rounded border-l-4 border-[#C83803] bg-[#0B162A] px-2 py-0.5 text-[11px] font-bold text-white"
+                  >
+                    <span aria-hidden="true">🏈</span>
+                    <span>{formatBearsMatchupLine(game)}</span>
+                    <span className={`font-mono tabular-nums ${sublineColor}`}>
+                      {subline.text}
+                    </span>
+                  </span>
+                );
+              })}
             </div>
+
+            {/* Total Watched Today + Planned Marathon Runtime + Start Time Picker + Live Estimated End Time */}
+            {(formattedWatchedToday || formattedTotalRuntime) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {formattedWatchedToday && (
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-700 px-2.5 py-1 font-mono text-xs font-bold tabular-nums text-white"
+                    title="Total watched on this date across watched movies, watched TV episodes, and completed Chicago Bears games"
+                  >
+                    <CheckCircle2
+                      className="h-3.5 w-3.5 shrink-0 text-emerald-100"
+                      aria-hidden="true"
+                    />
+                    <span>Total Watched Today: {formattedWatchedToday}</span>
+                  </span>
+                )}
+
+                {formattedTotalRuntime && (
+                  <>
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-500 bg-slate-100 px-2.5 py-1 font-mono text-xs font-bold tabular-nums text-black"
+                      title={
+                        scheduledShowCount > 0
+                          ? `Includes stored episode runtimes (or ${DEFAULT_TV_EPISODE_MINUTES}m default per TV episode)`
+                          : undefined
+                      }
+                    >
+                      <Clock
+                        className="h-3.5 w-3.5 shrink-0 text-blue-700"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {formattedWatchedToday
+                          ? `Lineup Runtime: ${formattedTotalRuntime}`
+                          : `Planned: ${formattedTotalRuntime}`}
+                        {scheduledShowCount > 0 ? ' (est.)' : ''}
+                      </span>
+                    </span>
+
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-500 bg-white px-2 py-0.5 text-xs font-bold text-black">
+                      <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                        Start Time
+                      </span>
+                      <input
+                        type="time"
+                        aria-label="Marathon start time"
+                        value={marathonStartTime}
+                        onChange={(e) =>
+                          handleChangeMarathonStartTime(e.target.value)
+                        }
+                        className="h-7 rounded border border-slate-400 bg-slate-50 px-1.5 font-mono text-xs font-bold tabular-nums text-black focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
+                      />
+                    </label>
+
+                    {estimatedEndTime && (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-blue-800 bg-blue-700 px-2.5 py-1 font-mono text-xs font-bold tabular-nums text-white">
+                        <span>Ends around {estimatedEndTime}</span>
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <button
@@ -826,54 +1100,6 @@ export function CalendarDayModal({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto bg-white px-5 py-4 space-y-5">
-          {/* Weekday Day Type Toggle (TV Shows vs 3-Movie Marathon) */}
-          {isRegularWeekday && (
-            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-500 bg-slate-100 px-3.5 py-2.5">
-              <div className="inline-flex items-center rounded-lg border border-slate-500 bg-white p-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isMovieDay) {
-                      onSwitchDayToShows(dateKey);
-                      setActiveShowSlotIdx(0);
-                      onNotify('Switched this date to TV Show Day');
-                    }
-                  }}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
-                    !isMovieDay
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-800 hover:text-black'
-                  }`}
-                >
-                  <Tv className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>TV Shows (3)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isMovieDay) {
-                      onSwitchDayToMovies(dateKey);
-                      setActiveSlotIdx(0);
-                      onNotify('Switched this date to a 3-Movie Marathon');
-                    }
-                  }}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
-                    isMovieDay
-                      ? 'bg-blue-700 text-white'
-                      : 'text-slate-800 hover:text-black'
-                  }`}
-                >
-                  <Film className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Movies (3)</span>
-                </button>
-              </div>
-              <span className="text-xs font-medium text-slate-700">
-                {!isMovieDay
-                  ? 'Regular weekday · pick up to 3 TV shows or switch to movies'
-                  : 'Overridden to 3-Movie Marathon · switch back anytime'}
-              </span>
-            </div>
-          )}
 
           {/* Chicago Bears Game Overlay Panel (Add / Edit / Delete games without affecting 3-slot lineup) */}
           <div className="rounded-xl border border-[#C83803] bg-slate-50 px-3.5 py-2.5 space-y-2.5">
@@ -905,47 +1131,90 @@ export function CalendarDayModal({
 
             {dayBearsGames.length > 0 && (
               <div className="space-y-1.5">
-                {dayBearsGames.map((game) => (
-                  <div
-                    key={game.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-l-4 border-[#C83803] bg-[#0B162A] px-3 py-2 text-white"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span aria-hidden="true">🏈</span>
-                      <span className="truncate text-xs sm:text-sm font-bold">
-                        {formatBearsGameLabel(game)}
-                      </span>
-                      <span className="rounded bg-[#C83803] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                        {game.location === 'home' ? 'Home' : 'Away'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditBearsGame(game)}
-                        aria-label={`Edit ${formatBearsGameLabel(game)}`}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-white/25 bg-white/10 px-2 text-[11px] font-bold text-white transition-colors hover:bg-white/20 touch-manipulation"
-                      >
-                        <Pencil className="h-3 w-3" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (editingBearsGameId === game.id) {
-                            handleCancelBearsForm();
+                {dayBearsGames.map((game) => {
+                  const subline = getBearsBadgeSubline(game);
+                  const sublineColor = getBearsSublineColorClass(subline.tone);
+                  const isCountedWatched = isBearsGameCountedAsWatched(game);
+                  return (
+                    <div
+                      key={game.id}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border-l-4 px-3 py-2 text-white ${
+                        game.watched === false
+                          ? 'border-slate-500 bg-slate-800 opacity-85'
+                          : 'border-[#C83803] bg-[#0B162A]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span aria-hidden="true">🏈</span>
+                        <span
+                          className={`text-xs sm:text-sm font-bold leading-snug whitespace-normal break-words ${
+                            game.watched === false
+                              ? 'line-through text-slate-300'
+                              : 'text-white'
+                          }`}
+                        >
+                          {formatBearsMatchupLine(game)}
+                        </span>
+                        <span
+                          className={`font-mono text-xs tabular-nums ${sublineColor}`}
+                        >
+                          {subline.text}
+                        </span>
+                        <span className="rounded bg-[#C83803] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                          {game.location === 'home' ? 'Home' : 'Away'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onToggleBearsGameWatched(game.id)}
+                          aria-pressed={isCountedWatched}
+                          title={
+                            isCountedWatched
+                              ? 'Counted in Football watch time (3h) — click to mark Skipped'
+                              : 'Excluded from Football watch time — click to mark Watched (+3h)'
                           }
-                          onDeleteBearsGame(game.id);
-                        }}
-                        aria-label={`Delete ${formatBearsGameLabel(game)}`}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-rose-400/50 bg-rose-700 px-2 text-[11px] font-bold text-white transition-colors hover:bg-rose-800 touch-manipulation"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>Delete</span>
-                      </button>
+                          className={`inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-bold transition-colors touch-manipulation ${
+                            isCountedWatched
+                              ? 'border-emerald-400/60 bg-emerald-700 text-white hover:bg-emerald-600'
+                              : 'border-slate-400/50 bg-slate-700 text-slate-200 hover:bg-slate-600'
+                          }`}
+                        >
+                          <CheckCircle2
+                            className="h-3 w-3"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isCountedWatched ? 'Watched (3h)' : 'Skipped'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditBearsGame(game)}
+                          aria-label={`Edit ${formatBearsGameLabel(game)}`}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-white/25 bg-white/10 px-2 text-[11px] font-bold text-white transition-colors hover:bg-white/20 touch-manipulation"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingBearsGameId === game.id) {
+                              handleCancelBearsForm();
+                            }
+                            onDeleteBearsGame(game.id);
+                          }}
+                          aria-label={`Delete ${formatBearsGameLabel(game)}`}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-rose-400/50 bg-rose-700 px-2 text-[11px] font-bold text-white transition-colors hover:bg-rose-800 touch-manipulation"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -1055,128 +1324,181 @@ export function CalendarDayModal({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(['12:00 PM', '3:25 PM', '7:20 PM', 'TBD'] as const).map(
-                      (preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setBearsKickoff(preset)}
-                          className={`rounded border px-2 py-0.5 font-mono text-[10.5px] font-bold transition-colors touch-manipulation ${
-                            bearsKickoff.trim() === preset
-                              ? 'border-[#C83803] bg-[#0B162A] text-white'
-                              : 'border-slate-500 bg-slate-100 text-black hover:bg-slate-200'
-                          }`}
-                        >
-                          {preset}
-                        </button>
-                      )
-                    )}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                  <div>
+                    <label
+                      htmlFor="day-bears-score"
+                      className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-800"
+                    >
+                      Score (Optional)
+                    </label>
+                    <input
+                      id="day-bears-score"
+                      type="text"
+                      maxLength={24}
+                      value={bearsScore}
+                      onChange={(e) => setBearsScore(e.target.value)}
+                      placeholder="e.g. W 27-9, L 3-9, LIVE 14-10 (blank for upcoming)"
+                      className="mt-1 h-8 w-full rounded-lg border border-slate-500 bg-white px-2.5 font-mono text-xs font-bold text-black placeholder:font-sans placeholder:font-normal placeholder:text-slate-500 focus:border-[#0B162A] focus:outline-none focus:ring-2 focus:ring-[#C83803]/25"
+                    />
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={!bearsOpponent.trim() || !bearsDate.trim()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#C83803] bg-[#0B162A] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[#14274A] disabled:opacity-40 whitespace-nowrap touch-manipulation"
-                  >
-                    {editingBearsGameId ? (
-                      <>
-                        <Check
-                          className="h-3.5 w-3.5 text-[#C83803]"
-                          aria-hidden="true"
-                        />
-                        <span>Save Changes</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus
-                          className="h-3.5 w-3.5 text-[#C83803]"
-                          aria-hidden="true"
-                        />
-                        <span>Save Bears Game</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(['12:00 PM', '3:25 PM', '7:20 PM', 'TBD'] as const).map(
+                        (preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setBearsKickoff(preset)}
+                            className={`rounded border px-2 py-0.5 font-mono text-[10.5px] font-bold transition-colors touch-manipulation ${
+                              bearsKickoff.trim() === preset
+                                ? 'border-[#C83803] bg-[#0B162A] text-white'
+                                : 'border-slate-500 bg-slate-100 text-black hover:bg-slate-200'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={!bearsOpponent.trim() || !bearsDate.trim()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#C83803] bg-[#0B162A] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[#14274A] disabled:opacity-40 whitespace-nowrap touch-manipulation"
+                    >
+                      {editingBearsGameId ? (
+                        <>
+                          <Check
+                            className="h-3.5 w-3.5 text-[#C83803]"
+                            aria-hidden="true"
+                          />
+                          <span>Save Changes</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus
+                            className="h-3.5 w-3.5 text-[#C83803]"
+                            aria-hidden="true"
+                          />
+                          <span>Save Bears Game</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
           </div>
 
-          {!isMovieDay ? (
-            /* ================= TV SHOW DAY MODE ================= */
-            <>
-              {/* Quick Actions Bar for TV Shows */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <p className="text-xs font-medium text-slate-700">
-                  Manually pick up to 3 TV shows from your active TVmaze list.
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  {scheduledShowCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearDay(dateKey);
-                        setActiveShowSlotIdx(0);
-                        onNotify('Cleared all TV show slots for this day');
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-500 bg-white px-3 text-xs font-bold text-black transition-colors hover:border-rose-800 hover:bg-rose-700 hover:text-white whitespace-nowrap shrink-0 touch-manipulation"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Clear Day</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+          {/* ================= UNIFIED 3-SLOT MIXED DAY LINEUP ================= */}
+          <>
+            {/* Quick Actions Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <p className="text-xs font-medium text-slate-700">
+                {isSpecialMarathonDay ? (
+                  <>
+                    Recommended pool:{' '}
+                    <span className="font-bold text-black">
+                      {recommendation.reason}
+                    </span>
+                  </>
+                ) : (
+                  'Mix movies and TV show episodes freely across your 3 slots.'
+                )}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {(isSpecialMarathonDay || pickerKind === 'movie') && (
+                  <button
+                    type="button"
+                    onClick={handleAutoFill}
+                    disabled={openSlotCount <= 0}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-800 bg-blue-700 px-3.5 text-xs font-bold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap shrink-0 touch-manipulation"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {totalScheduledCount === 0
+                        ? 'Auto-Fill 3 Movies'
+                        : `Auto-Fill ${openSlotCount} Open`}
+                    </span>
+                  </button>
+                )}
 
-              {/* 3 Scheduled TV Show Slot Cards */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {[0, 1, 2].map((idx) => {
-                  const slot = showSlots[idx] ?? null;
-                  const isSelected = activeShowSlotIdx === idx;
-                  const liveShow = slot ? liveShowById.get(slot.showId) : undefined;
+                {totalScheduledCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearDay(dateKey);
+                      setActiveSlotIdx(0);
+                      onNotify('Cleared all slots for this day');
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-500 bg-white px-3 text-xs font-bold text-black transition-colors hover:border-rose-800 hover:bg-rose-700 hover:text-white whitespace-nowrap shrink-0 touch-manipulation"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Clear Day</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 3 Unified Lineup Slots (Movies & TV Shows side by side) */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {[0, 1, 2].map((idx) => {
+                const entry = unifiedSlots[idx] ?? null;
+                const isSelectedSlot = activeSlotIdx === idx;
+
+                if (!entry) {
+                  return (
+                    <button
+                      key={`empty-${idx}`}
+                      type="button"
+                      onClick={() => setActiveSlotIdx(idx)}
+                      className={`flex min-h-[144px] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-4 text-center transition-colors touch-manipulation ${
+                        isSelectedSlot
+                          ? 'border-blue-700 bg-blue-50 text-blue-900'
+                          : 'border-slate-500 bg-slate-50 text-slate-700 hover:border-black hover:bg-slate-100 hover:text-black'
+                      }`}
+                    >
+                      <span className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-500 bg-white text-black">
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wider">
+                          {isSpecialMarathonDay
+                            ? `Movie ${idx + 1}`
+                            : `Slot ${idx + 1}`}
+                        </p>
+                        <p className="mt-0.5 text-[11px] font-medium">
+                          {isSelectedSlot
+                            ? pickerKind === 'movie'
+                              ? 'Pick a movie below'
+                              : 'Pick a TV show below'
+                            : isSpecialMarathonDay
+                              ? 'Click to fill slot'
+                              : 'Movie or TV show'}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                }
+
+                if (entry.kind === 'show') {
+                  const showSlot = entry.slot;
+                  const slotIdx = entry.slotIdx;
+                  const liveShow = liveShowById.get(showSlot.showId);
                   const airScore =
                     liveShow && dateKey
                       ? getShowAirDayMatchScore(liveShow, dateKey)
                       : 0;
-
-                  if (!slot) {
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setActiveShowSlotIdx(idx)}
-                        className={`flex min-h-[136px] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-4 text-center transition-colors touch-manipulation ${
-                          isSelected
-                            ? 'border-blue-700 bg-blue-50 text-blue-900'
-                            : 'border-slate-500 bg-slate-50 text-slate-700 hover:border-black hover:bg-slate-100 hover:text-black'
-                        }`}
-                      >
-                        <span className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-500 bg-white text-black">
-                          <Plus className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <div>
-                          <p className="text-xs font-bold uppercase tracking-wider">
-                            Show {idx + 1}
-                          </p>
-                          <p className="mt-0.5 text-[11px] font-medium">
-                            {isSelected
-                              ? 'Pick a TV show below'
-                              : 'Click to fill slot'}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  }
-
-                  const isSlotWatched = Boolean(slot.watched);
+                  const isSlotWatched = Boolean(showSlot.watched);
 
                   return (
                     <div
-                      key={slot.slotId || `show-slot-${idx}`}
-                      onClick={() => setActiveShowSlotIdx(idx)}
+                      key={showSlot.slotId || `show-slot-${slotIdx}`}
+                      onClick={() => setActiveSlotIdx(idx)}
                       className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors cursor-pointer ${
-                        isSelected
+                        isSelectedSlot
                           ? 'border-2 border-blue-700 bg-white ring-1 ring-blue-700/20'
                           : isSlotWatched
                             ? 'border-emerald-700 bg-emerald-100'
@@ -1186,10 +1508,10 @@ export function CalendarDayModal({
                       <div className="space-y-2.5">
                         <div className="flex items-start gap-2.5">
                           <div className="h-20 w-[54px] shrink-0 overflow-hidden rounded-lg border border-slate-500 bg-slate-200">
-                            {slot.imageMedium ? (
+                            {showSlot.imageMedium ? (
                               <img
-                                src={slot.imageMedium}
-                                alt={slot.name}
+                                src={showSlot.imageMedium}
+                                alt={showSlot.name}
                                 referrerPolicy="no-referrer"
                                 className="h-full w-full object-cover"
                               />
@@ -1202,8 +1524,9 @@ export function CalendarDayModal({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-700">
-                                Show {idx + 1}
+                              <span className="inline-flex items-center gap-1 rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                                <Tv className="h-2.5 w-2.5" aria-hidden="true" />
+                                <span>Slot {idx + 1} · TV</span>
                               </span>
                               <div className="flex items-center gap-1">
                                 {airScore >= 2 && (
@@ -1216,10 +1539,10 @@ export function CalendarDayModal({
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     e.preventDefault();
-                                    onClearShowSlot(dateKey, idx);
-                                    setActiveShowSlotIdx(idx);
+                                    onClearShowSlot(dateKey, slotIdx);
+                                    setActiveSlotIdx(idx);
                                   }}
-                                  aria-label={`Remove ${slot.name} from Show ${idx + 1}`}
+                                  aria-label={`Remove ${showSlot.name} from Slot ${idx + 1}`}
                                   title="Remove from slot"
                                   className="flex h-6 w-6 items-center justify-center rounded text-slate-700 transition-colors hover:bg-rose-700 hover:text-white touch-manipulation"
                                 >
@@ -1232,36 +1555,36 @@ export function CalendarDayModal({
                             </div>
 
                             <p
-                              className={`mt-0.5 truncate text-xs sm:text-[13px] font-bold ${
+                              className={`mt-1 truncate text-xs sm:text-[13px] font-bold ${
                                 isSlotWatched
                                   ? 'text-emerald-950 line-through'
                                   : 'text-black'
                               }`}
-                              title={slot.name}
+                              title={showSlot.name}
                             >
-                              {slot.name}
+                              {showSlot.name}
                             </p>
 
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                              {slot.network && (
+                              {showSlot.network && (
                                 <span className="rounded border border-slate-500 bg-white px-1.5 py-0.5 text-[10px] font-bold text-black truncate max-w-[120px]">
-                                  {slot.network}
+                                  {showSlot.network}
                                 </span>
                               )}
-                              {slot.rating !== null && (
+                              {showSlot.rating !== null && (
                                 <span className="inline-flex items-center gap-0.5 font-mono font-bold tabular-nums text-amber-800">
                                   <Star
                                     className="h-3 w-3 fill-amber-500 text-amber-700"
                                     aria-hidden="true"
                                   />
-                                  {slot.rating.toFixed(1)}
+                                  {showSlot.rating.toFixed(1)}
                                 </span>
                               )}
                             </div>
 
-                            {slot.status && (
+                            {showSlot.status && (
                               <p className="mt-0.5 truncate text-[10.5px] font-medium text-slate-700">
-                                {slot.status}
+                                {showSlot.status}
                               </p>
                             )}
                           </div>
@@ -1281,19 +1604,19 @@ export function CalendarDayModal({
                               min={1}
                               max={999}
                               inputMode="numeric"
-                              aria-label={`Season for Show ${idx + 1}: ${slot.name}`}
-                              value={slot.season ?? ''}
+                              aria-label={`Season for Slot ${idx + 1}: ${showSlot.name}`}
+                              value={showSlot.season ?? ''}
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
                                 if (raw === '') {
-                                  onUpdateShowSlotEpisode(dateKey, idx, {
+                                  onUpdateShowSlotEpisode(dateKey, slotIdx, {
                                     season: null,
                                   });
                                   return;
                                 }
                                 const parsed = Number(raw);
                                 if (Number.isFinite(parsed) && parsed >= 1) {
-                                  onUpdateShowSlotEpisode(dateKey, idx, {
+                                  onUpdateShowSlotEpisode(dateKey, slotIdx, {
                                     season: Math.trunc(parsed),
                                   });
                                 }
@@ -1310,19 +1633,19 @@ export function CalendarDayModal({
                               min={1}
                               max={999}
                               inputMode="numeric"
-                              aria-label={`Episode for Show ${idx + 1}: ${slot.name}`}
-                              value={slot.episode ?? ''}
+                              aria-label={`Episode for Slot ${idx + 1}: ${showSlot.name}`}
+                              value={showSlot.episode ?? ''}
                               onChange={(e) => {
                                 const raw = e.target.value.trim();
                                 if (raw === '') {
-                                  onUpdateShowSlotEpisode(dateKey, idx, {
+                                  onUpdateShowSlotEpisode(dateKey, slotIdx, {
                                     episode: null,
                                   });
                                   return;
                                 }
                                 const parsed = Number(raw);
                                 if (Number.isFinite(parsed) && parsed >= 1) {
-                                  onUpdateShowSlotEpisode(dateKey, idx, {
+                                  onUpdateShowSlotEpisode(dateKey, slotIdx, {
                                     episode: Math.trunc(parsed),
                                   });
                                 }
@@ -1333,14 +1656,17 @@ export function CalendarDayModal({
                         </div>
                       </div>
 
-                      {/* One-Click Mark Watched Toggle Button */}
-                      <div className="pt-1.5 border-t border-slate-400">
+                      {/* One-Click Mark Watched + Move to Date Controls */}
+                      <div
+                        className="pt-1.5 border-t border-slate-400 space-y-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             e.preventDefault();
-                            onToggleShowSlotWatched(dateKey, idx);
+                            onToggleShowSlotWatched(dateKey, slotIdx);
                           }}
                           className={`inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
                             isSlotWatched
@@ -1366,72 +1692,364 @@ export function CalendarDayModal({
                             </>
                           )}
                         </button>
+
+                        {movingSlotTarget?.kind === 'show' &&
+                        movingSlotTarget.slotIdx === slotIdx ? (
+                          <div className="rounded-lg border border-blue-700 bg-blue-50 p-2 space-y-1.5">
+                            <label className="block text-[11px] font-bold text-blue-950">
+                              Move to Date
+                            </label>
+                            <input
+                              type="date"
+                              value={moveToDateValue}
+                              onChange={(e) =>
+                                setMoveToDateValue(e.target.value)
+                              }
+                              aria-label={`New date for ${showSlot.name}`}
+                              className="h-9 w-full rounded-md border border-slate-500 bg-white px-2 font-mono text-xs font-bold text-black focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/25"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={
+                                  !moveToDateValue ||
+                                  moveToDateValue === dateKey
+                                }
+                                onClick={() =>
+                                  handleConfirmMoveSlot('show', slotIdx)
+                                }
+                                className="inline-flex h-8 flex-1 items-center justify-center rounded-md bg-blue-700 px-2 text-xs font-bold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 touch-manipulation"
+                              >
+                                Move
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setMovingSlotTarget(null)}
+                                className="inline-flex h-8 items-center justify-center rounded-md border border-slate-500 bg-white px-2 text-xs font-bold text-slate-800 hover:bg-slate-100 touch-manipulation"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenMoveSlot('show', slotIdx)}
+                            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-500 bg-white text-xs font-semibold text-slate-800 transition-colors hover:border-blue-700 hover:bg-blue-50 hover:text-blue-900 whitespace-nowrap touch-manipulation"
+                          >
+                            <ArrowRightLeft
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Move to Date...</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
-                })}
-              </div>
+                }
 
-              {/* TVmaze Show Picker with Folder Filters */}
-              <div className="rounded-xl border border-slate-500 bg-slate-100">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500 bg-slate-900 px-3.5 py-2.5 rounded-t-xl">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {showFolderFilterOptions.map((opt) => (
+                // entry.kind === 'movie'
+                const movieSlot = entry.slot;
+                const slotIdx = entry.slotIdx;
+                const isSlotWatched = Boolean(
+                  movieSlot.watched || watchedKeys.has(movieSlot.itemKey)
+                );
+                const posterUrl = getPosterUrl(movieSlot.posterPath, 'w342');
+                const slotRuntime = resolveSlotRuntime(
+                  movieSlot,
+                  folderRuntimeByKey
+                );
+                const formattedSlotRuntime =
+                  slotRuntime > 0 ? formatRuntime(slotRuntime) : null;
+
+                return (
+                  <div
+                    key={`movie-slot-${slotIdx}-${movieSlot.itemKey}`}
+                    onClick={() => setActiveSlotIdx(idx)}
+                    className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors cursor-pointer ${
+                      isSelectedSlot
+                        ? 'border-2 border-blue-700 bg-white ring-1 ring-blue-700/20'
+                        : isSlotWatched
+                          ? 'border-emerald-700 bg-emerald-100'
+                          : 'border-slate-500 bg-slate-100 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
                       <button
-                        key={opt.id}
                         type="button"
-                        onClick={() => setShowFolderFilter(opt.id)}
-                        className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
-                          showFolderFilter === opt.id
-                            ? 'border-blue-500 bg-blue-700 text-white'
-                            : 'border-slate-600 bg-slate-800 text-white hover:bg-slate-700'
-                        }`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectMovie(
+                            resolveMovieFromSlot(movieSlot, folders)
+                          );
+                        }}
+                        title={`View details for ${movieSlot.title}`}
+                        className="relative h-20 w-[54px] shrink-0 overflow-hidden rounded-lg border border-slate-500 bg-slate-200"
                       >
-                        <span>{opt.label}</span>
-                        <span
-                          className={`font-mono text-[10px] tabular-nums ${
-                            showFolderFilter === opt.id
-                              ? 'text-blue-100'
-                              : 'text-slate-300'
-                          }`}
-                        >
-                          ({opt.count})
-                        </span>
+                        {posterUrl ? (
+                          <img
+                            src={posterUrl}
+                            alt={movieSlot.title}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-slate-700">
+                            <Film className="h-5 w-5" aria-hidden="true" />
+                          </div>
+                        )}
                       </button>
-                    ))}
-                  </div>
 
-                  <span className="text-xs font-medium text-slate-200 shrink-0">
-                    Adding to{' '}
-                    <strong className="font-mono text-white">
-                      Show {activeShowSlotIdx + 1}
-                    </strong>
-                  </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-1 rounded bg-blue-700 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-white">
+                            <Film className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>Slot {idx + 1} · Movie</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              onClearSlot(dateKey, slotIdx);
+                              setActiveSlotIdx(idx);
+                            }}
+                            aria-label={`Remove ${movieSlot.title} from Slot ${idx + 1}`}
+                            title="Remove from slot"
+                            className="flex h-6 w-6 items-center justify-center rounded text-slate-700 transition-colors hover:bg-rose-700 hover:text-white touch-manipulation"
+                          >
+                            <Trash2
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectMovie(
+                              resolveMovieFromSlot(movieSlot, folders)
+                            );
+                          }}
+                          className={`mt-1 block w-full truncate text-left text-xs sm:text-[13px] font-bold hover:text-blue-700 ${
+                            isSlotWatched
+                              ? 'text-emerald-950 line-through'
+                              : 'text-black'
+                          }`}
+                          title={movieSlot.title}
+                        >
+                          {movieSlot.title}
+                        </button>
+
+                        <p className="mt-1 text-[11px] font-medium text-slate-700 truncate">
+                          {formatUSDate(movieSlot.usReleaseDate)}
+                          {movieSlot.mpaRating
+                            ? ` · ${movieSlot.mpaRating}`
+                            : ''}
+                        </p>
+
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {formattedSlotRuntime && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums text-black">
+                              <Clock
+                                className="h-3 w-3 text-blue-700"
+                                aria-hidden="true"
+                              />
+                              <span>{formattedSlotRuntime}</span>
+                            </span>
+                          )}
+                          {movieSlot.voteAverage > 0 && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums text-amber-800">
+                              <Star
+                                className="h-3 w-3 fill-amber-500 text-amber-700"
+                                aria-hidden="true"
+                              />
+                              {movieSlot.voteAverage.toFixed(1)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* One-click Mark Watched + Move to Date Controls */}
+                    <div
+                      className="pt-1.5 border-t border-slate-400 space-y-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {isSlotWatched ? (
+                        <div className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-700 text-xs font-bold text-white">
+                          <CheckCircle2
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                          <span>Watched</span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            onMarkSlotWatched(dateKey, slotIdx);
+                          }}
+                          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-700 bg-white text-xs font-bold text-emerald-900 transition-colors hover:bg-emerald-700 hover:text-white whitespace-nowrap touch-manipulation"
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Mark Watched</span>
+                        </button>
+                      )}
+
+                      {movingSlotTarget?.kind === 'movie' &&
+                      movingSlotTarget.slotIdx === slotIdx ? (
+                        <div className="rounded-lg border border-blue-700 bg-blue-50 p-2 space-y-1.5">
+                          <label className="block text-[11px] font-bold text-blue-950">
+                            Move to Date
+                          </label>
+                          <input
+                            type="date"
+                            value={moveToDateValue}
+                            onChange={(e) =>
+                              setMoveToDateValue(e.target.value)
+                            }
+                            aria-label={`New date for ${movieSlot.title}`}
+                            className="h-9 w-full rounded-md border border-slate-500 bg-white px-2 font-mono text-xs font-bold text-black focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/25"
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={
+                                !moveToDateValue || moveToDateValue === dateKey
+                              }
+                              onClick={() =>
+                                handleConfirmMoveSlot('movie', slotIdx)
+                              }
+                              className="inline-flex h-8 flex-1 items-center justify-center rounded-md bg-blue-700 px-2 text-xs font-bold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 touch-manipulation"
+                            >
+                              Move
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMovingSlotTarget(null)}
+                              className="inline-flex h-8 items-center justify-center rounded-md border border-slate-500 bg-white px-2 text-xs font-bold text-slate-800 hover:bg-slate-100 touch-manipulation"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenMoveSlot('movie', slotIdx)}
+                          className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-500 bg-white text-xs font-semibold text-slate-800 transition-colors hover:border-blue-700 hover:bg-blue-50 hover:text-blue-900 whitespace-nowrap touch-manipulation"
+                        >
+                          <ArrowRightLeft
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Move to Date...</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Unified Picker Section: "+ Add Movie" & "+ Add TV Show" */}
+            <div className="rounded-xl border border-slate-500 bg-slate-100">
+              {/* Primary Picker Toggle Header (+ Add Movie / + Add TV Show) */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-500 bg-slate-900 px-3.5 py-2.5 rounded-t-xl">
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPickerKind('movie')}
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                      pickerKind === 'movie'
+                        ? 'border-blue-500 bg-blue-700 text-white'
+                        : 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>+ Add Movie</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickerKind('show')}
+                    className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                      pickerKind === 'show'
+                        ? 'border-white bg-white text-black'
+                        : 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <Tv className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>+ Add TV Show</span>
+                  </button>
                 </div>
 
+                <span className="text-xs font-medium text-slate-200 shrink-0">
+                  Adding to{' '}
+                  <strong className="font-mono text-white">
+                    Slot {activeSlotIdx + 1}
+                  </strong>
+                </span>
+              </div>
+
+              {pickerKind === 'show' ? (
+                /* ================= TV SHOW PICKER ================= */
                 <div className="p-3.5 space-y-3">
-                  <div className="relative">
-                    <Search
-                      className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-700"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="text"
-                      value={showQuery}
-                      onChange={(e) => setShowQuery(e.target.value)}
-                      placeholder="Search TVmaze shows by title, network, folder, or genre..."
-                      className="h-9 w-full rounded-lg border border-slate-500 bg-white pl-8 pr-8 text-xs font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
-                    />
-                    {showQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setShowQuery('')}
-                        aria-label="Clear show search"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-black"
-                      >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
+                  {/* Row 1: Wrapping TVmaze Folder Filter Chips + Row 2: Full-Width Show Search */}
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex w-full flex-wrap items-center gap-1.5">
+                      {showFolderFilterOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setShowFolderFilter(opt.id)}
+                          className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                            showFolderFilter === opt.id
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-500 bg-white text-black hover:bg-slate-200'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          <span
+                            className={`font-mono text-[10px] tabular-nums ${
+                              showFolderFilter === opt.id
+                                ? 'text-slate-200'
+                                : 'text-slate-700'
+                            }`}
+                          >
+                            ({opt.count})
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative w-full">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-700"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="text"
+                        value={showQuery}
+                        onChange={(e) => setShowQuery(e.target.value)}
+                        placeholder="Search TVmaze shows by title, network, folder, or genre..."
+                        className="h-9 w-full rounded-lg border border-slate-500 bg-white pl-8 pr-8 text-xs font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
+                      />
+                      {showQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setShowQuery('')}
+                          aria-label="Clear show search"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-black"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="max-h-64 overflow-y-auto divide-y divide-slate-400 rounded-lg border border-slate-500 bg-white">
@@ -1450,7 +2068,7 @@ export function CalendarDayModal({
                         const nextEp = computeNextEpisodeForShowInDay(
                           show,
                           showSlots,
-                          activeShowSlotIdx
+                          activeSlotIdx
                         );
                         return (
                           <div
@@ -1510,14 +2128,14 @@ export function CalendarDayModal({
                             <button
                               type="button"
                               onClick={() => handleAssignShow(show)}
-                              title={`Add ${show.name} S${nextEp.season} E${nextEp.episode} to Show ${activeShowSlotIdx + 1}`}
+                              title={`Add ${show.name} S${nextEp.season} E${nextEp.episode} to Slot ${activeSlotIdx + 1}`}
                               className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-900 bg-slate-900 px-2.5 text-xs font-bold text-white transition-colors hover:border-blue-800 hover:bg-blue-700 whitespace-nowrap touch-manipulation"
                             >
                               <Plus className="h-3 w-3" aria-hidden="true" />
                               <span>
                                 {countInDay > 0
                                   ? `S${nextEp.season} E${nextEp.episode}`
-                                  : `Show ${activeShowSlotIdx + 1}`}
+                                  : `Slot ${activeSlotIdx + 1}`}
                               </span>
                             </button>
                           </div>
@@ -1526,595 +2144,491 @@ export function CalendarDayModal({
                     )}
                   </div>
                 </div>
-              </div>
-            </>
-          ) : (
-            /* ================= 3-MOVIE MARATHON MODE ================= */
-            <>
-              {/* Quick Actions Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <p className="text-xs font-medium text-slate-700">
-                  Recommended pool:{' '}
-                  <span className="font-bold text-black">
-                    {recommendation.reason}
-                  </span>
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleAutoFill}
-                    disabled={scheduledCount >= 3}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-800 bg-blue-700 px-3.5 text-xs font-bold text-white transition-colors hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap shrink-0 touch-manipulation"
-                  >
-                    <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {scheduledCount === 0
-                        ? 'Auto-Fill 3 Movies'
-                        : `Auto-Fill ${3 - scheduledCount} Open`}
-                    </span>
-                  </button>
-
-                  {scheduledCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearDay(dateKey);
-                        setActiveSlotIdx(0);
-                        onNotify('Cleared all movie slots for this day');
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-500 bg-white px-3 text-xs font-bold text-black transition-colors hover:border-rose-800 hover:bg-rose-700 hover:text-white whitespace-nowrap shrink-0 touch-manipulation"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Clear Day</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* 3 Movie Marathon Slots */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {slots.map((slot, idx) => {
-                  const isSelectedSlot = activeSlotIdx === idx;
-                  const isSlotWatched = Boolean(
-                    slot && (slot.watched || watchedKeys.has(slot.itemKey))
-                  );
-                  const posterUrl = slot
-                    ? getPosterUrl(slot.posterPath, 'w342')
-                    : null;
-
-                  if (!slot) {
-                    return (
+              ) : (
+                /* ================= MOVIE PICKER (MY FOLDERS + SEARCH TMDB) ================= */
+                <>
+                  {/* Movie Sub-Tabs + Show Already Scheduled Toggle */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-400 bg-slate-200 px-3.5 py-2">
+                    <div className="inline-flex rounded-lg border border-slate-500 bg-white p-0.5">
                       <button
-                        key={idx}
                         type="button"
-                        onClick={() => setActiveSlotIdx(idx)}
-                        className={`flex min-h-[144px] flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-4 text-center transition-colors touch-manipulation ${
-                          isSelectedSlot
-                            ? 'border-blue-700 bg-blue-50 text-blue-900'
-                            : 'border-slate-500 bg-slate-50 text-slate-700 hover:border-black hover:bg-slate-100 hover:text-black'
+                        onClick={() => setPickerTab('folders')}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors whitespace-nowrap ${
+                          pickerTab === 'folders'
+                            ? 'bg-blue-700 text-white'
+                            : 'text-slate-800 hover:text-black'
                         }`}
                       >
-                        <span className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-500 bg-white text-black">
-                          <Plus className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <div>
-                          <p className="text-xs font-bold uppercase tracking-wider">
-                            Movie {idx + 1}
-                          </p>
-                          <p className="mt-0.5 text-[11px] font-medium">
-                            {isSelectedSlot
-                              ? 'Pick a movie below'
-                              : 'Click to fill slot'}
-                          </p>
-                        </div>
+                        <FolderHeart
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        <span>My Folders</span>
                       </button>
-                    );
-                  }
+                      <button
+                        type="button"
+                        onClick={() => setPickerTab('tmdb')}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors whitespace-nowrap ${
+                          pickerTab === 'tmdb'
+                            ? 'bg-blue-700 text-white'
+                            : 'text-slate-800 hover:text-black'
+                        }`}
+                      >
+                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Search TMDB (US)</span>
+                      </button>
+                    </div>
 
-                  return (
-                    <div
-                      key={idx}
-                      onClick={() => setActiveSlotIdx(idx)}
-                      className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors cursor-pointer ${
-                        isSelectedSlot
-                          ? 'border-2 border-blue-700 bg-white ring-1 ring-blue-700/20'
-                          : isSlotWatched
-                            ? 'border-emerald-700 bg-emerald-100'
-                            : 'border-slate-500 bg-slate-100 hover:bg-slate-200/70'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectMovie(resolveMovieFromSlot(slot, folders));
-                          }}
-                          title={`View details for ${slot.title}`}
-                          className="relative h-20 w-[54px] shrink-0 overflow-hidden rounded-lg border border-slate-500 bg-slate-200"
-                        >
-                          {posterUrl ? (
-                            <img
-                              src={posterUrl}
-                              alt={slot.title}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-slate-700">
-                              <Film className="h-5 w-5" aria-hidden="true" />
-                            </div>
-                          )}
-                        </button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <select
+                        aria-label="Filter movies by length"
+                        value={runtimeFilter ?? ''}
+                        onChange={(e) =>
+                          setRuntimeFilter(
+                            e.target.value
+                              ? (e.target.value as RuntimeFilterId)
+                              : null
+                          )
+                        }
+                        className={`h-8 rounded-lg border bg-white px-2 text-xs font-bold focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 ${
+                          runtimeFilter
+                            ? 'border-blue-700 text-blue-800'
+                            : 'border-slate-500 text-black'
+                        }`}
+                      >
+                        <option value="">All Lengths</option>
+                        {RUNTIME_FILTER_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
 
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-700">
-                              Movie {idx + 1}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                e.preventDefault();
-                                onClearSlot(dateKey, idx);
-                                setActiveSlotIdx(idx);
-                              }}
-                              aria-label={`Remove ${slot.title} from Movie ${idx + 1}`}
-                              title="Remove from slot"
-                              className="flex h-6 w-6 items-center justify-center rounded text-slate-700 transition-colors hover:bg-rose-700 hover:text-white touch-manipulation"
-                            >
-                              <Trash2
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-bold text-black select-none">
+                        <input
+                          type="checkbox"
+                          checked={showAlreadyScheduled}
+                          onChange={(e) =>
+                            setShowAlreadyScheduled(e.target.checked)
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-500 accent-blue-700 cursor-pointer"
+                        />
+                        <span>
+                          Show Already Scheduled
+                          {!showAlreadyScheduled &&
+                            activeHiddenScheduledCount > 0 && (
+                              <span className="ml-1 font-mono text-[11px] text-slate-700 tabular-nums">
+                                ({activeHiddenScheduledCount})
+                              </span>
+                            )}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
 
+                  {pickerTab === 'folders' ? (
+                    <div className="p-3.5 space-y-3">
+                      {/* Row 1: Wrapping Folder Filter Pills + Row 2: Full-Width Search Input */}
+                      <div className="flex flex-col gap-2.5">
+                        <div className="flex w-full flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectMovie(
-                                resolveMovieFromSlot(slot, folders)
-                              );
-                            }}
-                            className={`mt-0.5 block w-full truncate text-left text-xs sm:text-[13px] font-bold hover:text-blue-700 ${
-                              isSlotWatched
-                                ? 'text-emerald-950 line-through'
-                                : 'text-black'
+                            onClick={() => setSelectedFolderFilter('all')}
+                            className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                              selectedFolderFilter === 'all'
+                                ? 'border-blue-800 bg-blue-700 text-white'
+                                : 'border-slate-500 bg-white text-black hover:bg-slate-200'
                             }`}
-                            title={slot.title}
                           >
-                            {slot.title}
+                            All Saved
                           </button>
-
-                          {(() => {
-                            const slotRuntime = resolveSlotRuntime(
-                              slot,
-                              folderRuntimeByKey
-                            );
-                            const formattedSlotRuntime =
-                              slotRuntime > 0
-                                ? formatRuntime(slotRuntime)
-                                : null;
+                          {folders.map((folder) => {
+                            const isRec = folder.id === recommendation.folderId;
                             return (
-                              <>
-                                <p className="mt-1 text-[11px] font-medium text-slate-700 truncate">
-                                  {formatUSDate(slot.usReleaseDate)}
-                                  {slot.mpaRating ? ` · ${slot.mpaRating}` : ''}
-                                </p>
-
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  {formattedSlotRuntime && (
-                                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums text-black">
-                                      <Clock
-                                        className="h-3 w-3 text-blue-700"
-                                        aria-hidden="true"
-                                      />
-                                      <span>{formattedSlotRuntime}</span>
-                                    </span>
-                                  )}
-                                  {slot.voteAverage > 0 && (
-                                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums text-amber-800">
-                                      <Star
-                                        className="h-3 w-3 fill-amber-500 text-amber-700"
-                                        aria-hidden="true"
-                                      />
-                                      {slot.voteAverage.toFixed(1)}
-                                    </span>
-                                  )}
-                                </div>
-                              </>
+                              <button
+                                key={folder.id}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedFolderFilter(folder.id)
+                                }
+                                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                                  selectedFolderFilter === folder.id
+                                    ? 'border-blue-800 bg-blue-700 text-white'
+                                    : 'border-slate-500 bg-white text-black hover:bg-slate-200'
+                                }`}
+                              >
+                                <span>{folder.name}</span>
+                                <span
+                                  className={`font-mono text-[10px] tabular-nums ${
+                                    selectedFolderFilter === folder.id
+                                      ? 'text-blue-100'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  ({folder.items.length})
+                                </span>
+                                {isRec && (
+                                  <span
+                                    className={`text-[10px] font-bold ${
+                                      selectedFolderFilter === folder.id
+                                        ? 'text-amber-300'
+                                        : 'text-blue-700'
+                                    }`}
+                                    title="Recommended for this date"
+                                  >
+                                    ★
+                                  </span>
+                                )}
+                              </button>
                             );
-                          })()}
+                          })}
+                        </div>
+
+                        <div className="relative w-full">
+                          <Search
+                            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-700"
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="text"
+                            value={folderQuery}
+                            onChange={(e) => setFolderQuery(e.target.value)}
+                            placeholder="Filter folder movies..."
+                            className="h-9 w-full rounded-lg border border-slate-500 bg-white pl-8 pr-8 text-xs font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
+                          />
+                          {folderQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setFolderQuery('')}
+                              aria-label="Clear folder movie search"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-black"
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {/* One-click Mark Watched Button */}
-                      <div className="pt-1.5 border-t border-slate-400">
-                        {isSlotWatched ? (
-                          <div className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-800 bg-emerald-700 text-xs font-bold text-white">
-                            <CheckCircle2
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                            <span>Watched</span>
+                      {/* Folder Candidates List */}
+                      <div className="max-h-60 overflow-y-auto divide-y divide-slate-400 rounded-lg border border-slate-500 bg-white">
+                        {visibleFolderCandidates.length === 0 ? (
+                          <div className="px-4 py-8 text-center text-xs font-medium text-slate-700 space-y-2">
+                            {hiddenFolderScheduledCount > 0 &&
+                            !showAlreadyScheduled ? (
+                              <>
+                                <p>
+                                  All {hiddenFolderScheduledCount} matching{' '}
+                                  {hiddenFolderScheduledCount === 1
+                                    ? 'movie is'
+                                    : 'movies are'}{' '}
+                                  already scheduled on your calendar.
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowAlreadyScheduled(true)}
+                                  className="font-bold text-blue-700 underline-offset-2 hover:underline"
+                                >
+                                  Show Already Scheduled
+                                </button>
+                              </>
+                            ) : (
+                              <p>
+                                No movies found in this folder filter. Try{' '}
+                                <button
+                                  type="button"
+                                  onClick={() => setPickerTab('tmdb')}
+                                  className="font-bold text-blue-700 underline-offset-2 hover:underline"
+                                >
+                                  searching TMDB
+                                </button>{' '}
+                                to schedule any US movie.
+                              </p>
+                            )}
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              e.preventDefault();
-                              onMarkSlotWatched(dateKey, idx);
-                            }}
-                            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-700 bg-white text-xs font-bold text-emerald-900 transition-colors hover:bg-emerald-700 hover:text-white whitespace-nowrap touch-manipulation"
-                          >
-                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Mark Watched</span>
-                          </button>
+                          visibleFolderCandidates.slice(0, 80).map((cand) => {
+                            const alreadyInDay = scheduledDayKeys.has(
+                              cand.movie.itemKey
+                            );
+                            const scheduledOnDate = getScheduledDateForMovie(
+                              cand.movie
+                            );
+                            const thumb = getPosterUrl(
+                              cand.movie.posterPath,
+                              'w342'
+                            );
+
+                            return (
+                              <div
+                                key={`${cand.folderId}-${cand.movie.itemKey}`}
+                                className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-slate-100 transition-colors"
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <div className="h-11 w-8 shrink-0 overflow-hidden rounded border border-slate-500 bg-slate-200">
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt={cand.movie.title}
+                                        className="h-full w-full object-cover"
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center text-slate-700">
+                                        <Film className="h-3.5 w-3.5" />
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="truncate text-xs sm:text-sm font-bold text-black">
+                                        {cand.movie.title}
+                                      </p>
+                                      {scheduledOnDate &&
+                                        scheduledOnDate !== dateKey && (
+                                          <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-black">
+                                            Scheduled{' '}
+                                            {formatShortCalendarDate(
+                                              scheduledOnDate
+                                            )}
+                                          </span>
+                                        )}
+                                    </div>
+                                    <p className="truncate text-[11px] font-medium text-slate-700">
+                                      {formatUSDate(cand.movie.usReleaseDate)}
+                                      {cand.movie.mpaRating
+                                        ? ` · ${cand.movie.mpaRating}`
+                                        : ''}
+                                      {(() => {
+                                        const rt = formatRuntime(
+                                          cand.movie.runtime ??
+                                            getCachedMovieRuntime(
+                                              cand.movie.id
+                                            ) ??
+                                            null
+                                        );
+                                        return rt ? ` · ${rt}` : '';
+                                      })()}
+                                      {' · '}
+                                      <span className="font-bold text-black">
+                                        {cand.folderName}
+                                      </span>
+                                      {cand.holiday ? ` · ${cand.holiday}` : ''}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAssignMovie(cand.movie, cand.folderId)
+                                  }
+                                  className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                                    alreadyInDay
+                                      ? 'border border-emerald-800 bg-emerald-700 text-white'
+                                      : 'border border-blue-800 bg-blue-700 text-white hover:bg-blue-800'
+                                  }`}
+                                >
+                                  {alreadyInDay ? (
+                                    <>
+                                      <Check
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span>In Lineup</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Slot {activeSlotIdx + 1}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })
                         )}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-
-              {/* Movie Picker Section */}
-              <div className="rounded-xl border border-slate-500 bg-slate-100">
-                {/* Picker Tabs */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-500 bg-slate-900 px-3.5 py-2.5 rounded-t-xl">
-                  <div className="inline-flex rounded-lg border border-slate-600 bg-slate-800 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setPickerTab('folders')}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors whitespace-nowrap ${
-                        pickerTab === 'folders'
-                          ? 'bg-blue-700 text-white'
-                          : 'text-slate-200 hover:text-white'
-                      }`}
-                    >
-                      <FolderHeart className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>My Folders</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPickerTab('tmdb')}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-bold transition-colors whitespace-nowrap ${
-                        pickerTab === 'tmdb'
-                          ? 'bg-blue-700 text-white'
-                          : 'text-slate-200 hover:text-white'
-                      }`}
-                    >
-                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Search TMDB (US)</span>
-                    </button>
-                  </div>
-
-                  <span className="text-xs font-medium text-slate-200">
-                    Assigning to{' '}
-                    <strong className="font-mono text-white">
-                      Movie {activeSlotIdx + 1}
-                    </strong>
-                  </span>
-                </div>
-
-                {pickerTab === 'folders' ? (
-                  <div className="p-3.5 space-y-3">
-                    {/* Folder Filter Selector + Quick Search */}
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedFolderFilter('all')}
-                          className={`h-8 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                            selectedFolderFilter === 'all'
-                              ? 'border-blue-800 bg-blue-700 text-white'
-                              : 'border-slate-500 bg-white text-black hover:bg-slate-200'
-                          }`}
-                        >
-                          All Saved
-                        </button>
-                        {folders.map((folder) => {
-                          const isRec = folder.id === recommendation.folderId;
-                          return (
-                            <button
-                              key={folder.id}
-                              type="button"
-                              onClick={() => setSelectedFolderFilter(folder.id)}
-                              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                                selectedFolderFilter === folder.id
-                                  ? 'border-blue-800 bg-blue-700 text-white'
-                                  : 'border-slate-500 bg-white text-black hover:bg-slate-200'
-                              }`}
-                            >
-                              <span>{folder.name}</span>
-                              <span
-                                className={`font-mono text-[10px] tabular-nums ${
-                                  selectedFolderFilter === folder.id
-                                    ? 'text-blue-100'
-                                    : 'text-slate-700'
-                                }`}
-                              >
-                                ({folder.items.length})
-                              </span>
-                              {isRec && (
-                                <span
-                                  className={`text-[10px] font-bold ${
-                                    selectedFolderFilter === folder.id
-                                      ? 'text-amber-300'
-                                      : 'text-blue-700'
-                                  }`}
-                                  title="Recommended for this date"
-                                >
-                                  ★
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="relative sm:w-52 shrink-0">
+                  ) : (
+                    /* Search TMDB (US) Tab */
+                    <div className="p-3.5 space-y-3">
+                      <div className="relative">
                         <Search
-                          className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-700"
+                          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-700"
                           aria-hidden="true"
                         />
                         <input
                           type="text"
-                          value={folderQuery}
-                          onChange={(e) => setFolderQuery(e.target.value)}
-                          placeholder="Filter folder movies..."
-                          className="h-8 w-full rounded-lg border border-slate-500 bg-white pl-8 pr-2.5 text-xs font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
+                          value={tmdbQuery}
+                          onChange={(e) => setTmdbQuery(e.target.value)}
+                          placeholder="Search any US movie on TMDB (e.g. Home Alone, Die Hard, John Wick)..."
+                          className="h-10 w-full rounded-lg border border-slate-500 bg-white pl-9 pr-9 text-sm font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
                         />
-                      </div>
-                    </div>
-
-                    {/* Folder Candidates List */}
-                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-400 rounded-lg border border-slate-500 bg-white">
-                      {folderCandidates.length === 0 ? (
-                        <div className="px-4 py-8 text-center text-xs font-medium text-slate-700">
-                          No movies found in this folder filter. Try{' '}
+                        {tmdbQuery && (
                           <button
                             type="button"
-                            onClick={() => setPickerTab('tmdb')}
-                            className="font-bold text-blue-700 underline-offset-2 hover:underline"
+                            onClick={() => setTmdbQuery('')}
+                            aria-label="Clear search"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-black"
                           >
-                            searching TMDB
-                          </button>{' '}
-                          to schedule any US movie.
-                        </div>
-                      ) : (
-                        folderCandidates.slice(0, 80).map((cand) => {
-                          const alreadyInDay = scheduledDayKeys.has(
-                            cand.movie.itemKey
-                          );
-                          const thumb = getPosterUrl(
-                            cand.movie.posterPath,
-                            'w342'
-                          );
+                            <X className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
 
-                          return (
-                            <div
-                              key={`${cand.folderId}-${cand.movie.itemKey}`}
-                              className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-slate-100 transition-colors"
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <div className="h-11 w-8 shrink-0 overflow-hidden rounded border border-slate-500 bg-slate-200">
-                                  {thumb ? (
-                                    <img
-                                      src={thumb}
-                                      alt={cand.movie.title}
-                                      className="h-full w-full object-cover"
-                                      loading="lazy"
-                                    />
-                                  ) : (
-                                    <div className="flex h-full w-full items-center justify-center text-slate-700">
-                                      <Film className="h-3.5 w-3.5" />
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="min-w-0">
-                                  <p className="truncate text-xs sm:text-sm font-bold text-black">
-                                    {cand.movie.title}
-                                  </p>
-                                  <p className="truncate text-[11px] font-medium text-slate-700">
-                                    {formatUSDate(cand.movie.usReleaseDate)}
-                                    {cand.movie.mpaRating
-                                      ? ` · ${cand.movie.mpaRating}`
-                                      : ''}
-                                    {(() => {
-                                      const rt = formatRuntime(
-                                        cand.movie.runtime ??
-                                          getCachedMovieRuntime(
-                                            cand.movie.id
-                                          ) ??
-                                          null
-                                      );
-                                      return rt ? ` · ${rt}` : '';
-                                    })()}
-                                    {' · '}
-                                    <span className="font-bold text-black">
-                                      {cand.folderName}
-                                    </span>
-                                    {cand.holiday ? ` · ${cand.holiday}` : ''}
-                                  </p>
-                                </div>
-                              </div>
+                      <div className="max-h-60 overflow-y-auto divide-y divide-slate-400 rounded-lg border border-slate-500 bg-white">
+                        {isSearchingTmdb ? (
+                          <div className="flex items-center justify-center gap-2 py-8 text-xs font-medium text-slate-700">
+                            <Loader2
+                              className="h-4 w-4 animate-spin text-blue-700"
+                              aria-hidden="true"
+                            />
+                            <span>Searching US movies on TMDB...</span>
+                          </div>
+                        ) : tmdbError ? (
+                          <div className="px-4 py-8 text-center text-xs font-bold text-rose-700">
+                            {tmdbError}
+                          </div>
+                        ) : !debouncedTmdbQuery ? (
+                          <div className="px-4 py-8 text-center text-xs font-medium text-slate-700">
+                            Type a movie title above to search the United States
+                            TMDB catalog and drop it directly into Slot{' '}
+                            {activeSlotIdx + 1}.
+                          </div>
+                        ) : visibleTmdbResults.length === 0 ? (
+                          <div className="px-4 py-8 text-center text-xs font-medium text-slate-700 space-y-2">
+                            {hiddenTmdbScheduledCount > 0 &&
+                            !showAlreadyScheduled ? (
+                              <>
+                                <p>
+                                  All {hiddenTmdbScheduledCount} matching TMDB{' '}
+                                  {hiddenTmdbScheduledCount === 1
+                                    ? 'movie is'
+                                    : 'movies are'}{' '}
+                                  already scheduled on your calendar.
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowAlreadyScheduled(true)}
+                                  className="font-bold text-blue-700 underline-offset-2 hover:underline"
+                                >
+                                  Show Already Scheduled
+                                </button>
+                              </>
+                            ) : (
+                              <p>
+                                No US movies matched “{debouncedTmdbQuery}”.
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          visibleTmdbResults.map((movie) => {
+                            const alreadyInDay = scheduledDayKeys.has(
+                              movie.itemKey
+                            );
+                            const scheduledOnDate =
+                              getScheduledDateForMovie(movie);
+                            const thumb = getPosterUrl(
+                              movie.posterPath,
+                              'w342'
+                            );
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleAssignMovie(cand.movie, cand.folderId)
-                                }
-                                className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
-                                  alreadyInDay
-                                    ? 'border border-emerald-800 bg-emerald-700 text-white'
-                                    : 'border border-slate-900 bg-slate-900 text-white hover:border-blue-800 hover:bg-blue-700'
-                                }`}
+                            return (
+                              <div
+                                key={movie.itemKey}
+                                className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-slate-100 transition-colors"
                               >
-                                {alreadyInDay ? (
-                                  <>
-                                    <Check
-                                      className="h-3 w-3"
-                                      aria-hidden="true"
-                                    />
-                                    <span>In Lineup</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus
-                                      className="h-3 w-3"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Movie {activeSlotIdx + 1}</span>
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  /* Search TMDB (US) Tab */
-                  <div className="p-3.5 space-y-3">
-                    <div className="relative">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-700"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="text"
-                        value={tmdbQuery}
-                        onChange={(e) => setTmdbQuery(e.target.value)}
-                        placeholder="Search any US movie on TMDB (e.g. Home Alone, Die Hard, John Wick)..."
-                        className="h-10 w-full rounded-lg border border-slate-500 bg-white pl-9 pr-9 text-sm font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
-                      />
-                      {tmdbQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setTmdbQuery('')}
-                          aria-label="Clear search"
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-700 hover:text-black"
-                        >
-                          <X className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-400 rounded-lg border border-slate-500 bg-white">
-                      {isSearchingTmdb ? (
-                        <div className="flex items-center justify-center gap-2 py-8 text-xs font-medium text-slate-700">
-                          <Loader2
-                            className="h-4 w-4 animate-spin text-blue-700"
-                            aria-hidden="true"
-                          />
-                          <span>Searching US movies on TMDB...</span>
-                        </div>
-                      ) : tmdbError ? (
-                        <div className="px-4 py-8 text-center text-xs font-bold text-rose-700">
-                          {tmdbError}
-                        </div>
-                      ) : !debouncedTmdbQuery ? (
-                        <div className="px-4 py-8 text-center text-xs font-medium text-slate-700">
-                          Type a movie title above to search the United States
-                          TMDB catalog and drop it directly into Movie{' '}
-                          {activeSlotIdx + 1}.
-                        </div>
-                      ) : tmdbResults.length === 0 ? (
-                        <div className="px-4 py-8 text-center text-xs font-medium text-slate-700">
-                          No US movies matched “{debouncedTmdbQuery}”.
-                        </div>
-                      ) : (
-                        tmdbResults.map((movie) => {
-                          const alreadyInDay = scheduledDayKeys.has(
-                            movie.itemKey
-                          );
-                          const thumb = getPosterUrl(movie.posterPath, 'w342');
-
-                          return (
-                            <div
-                              key={movie.itemKey}
-                              className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-slate-100 transition-colors"
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <div className="h-11 w-8 shrink-0 overflow-hidden rounded border border-slate-500 bg-slate-200">
-                                  {thumb ? (
-                                    <img
-                                      src={thumb}
-                                      alt={movie.title}
-                                      className="h-full w-full object-cover"
-                                      loading="lazy"
-                                    />
-                                  ) : (
-                                    <div className="flex h-full w-full items-center justify-center text-slate-700">
-                                      <Film className="h-3.5 w-3.5" />
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <div className="h-11 w-8 shrink-0 overflow-hidden rounded border border-slate-500 bg-slate-200">
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt={movie.title}
+                                        className="h-full w-full object-cover"
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center text-slate-700">
+                                        <Film className="h-3.5 w-3.5" />
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="truncate text-xs sm:text-sm font-bold text-black">
+                                        {movie.title}
+                                      </p>
+                                      {scheduledOnDate &&
+                                        scheduledOnDate !== dateKey && (
+                                          <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-black">
+                                            Scheduled{' '}
+                                            {formatShortCalendarDate(
+                                              scheduledOnDate
+                                            )}
+                                          </span>
+                                        )}
                                     </div>
-                                  )}
+                                    <p className="truncate text-[11px] font-medium text-slate-700">
+                                      {formatUSDate(movie.usReleaseDate)}
+                                      {movie.mpaRating
+                                        ? ` · ${movie.mpaRating}`
+                                        : ''}
+                                      {(() => {
+                                        const rt = formatRuntime(
+                                          movie.runtime ??
+                                            getCachedMovieRuntime(movie.id) ??
+                                            null
+                                        );
+                                        return rt ? ` · ${rt}` : '';
+                                      })()}
+                                      {movie.voteAverage > 0
+                                        ? ` · ★ ${movie.voteAverage.toFixed(1)}`
+                                        : ''}
+                                    </p>
+                                  </div>
                                 </div>
-                                <div className="min-w-0">
-                                  <p className="truncate text-xs sm:text-sm font-bold text-black">
-                                    {movie.title}
-                                  </p>
-                                  <p className="truncate text-[11px] font-medium text-slate-700">
-                                    {formatUSDate(movie.usReleaseDate)}
-                                    {movie.mpaRating
-                                      ? ` · ${movie.mpaRating}`
-                                      : ''}
-                                    {(() => {
-                                      const rt = formatRuntime(
-                                        movie.runtime ??
-                                          getCachedMovieRuntime(movie.id) ??
-                                          null
-                                      );
-                                      return rt ? ` · ${rt}` : '';
-                                    })()}
-                                    {movie.voteAverage > 0
-                                      ? ` · ★ ${movie.voteAverage.toFixed(1)}`
-                                      : ''}
-                                  </p>
-                                </div>
-                              </div>
 
-                              <button
-                                type="button"
-                                onClick={() => handleAssignMovie(movie)}
-                                className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
-                                  alreadyInDay
-                                    ? 'border border-emerald-800 bg-emerald-700 text-white'
-                                    : 'border border-slate-900 bg-slate-900 text-white hover:border-blue-800 hover:bg-blue-700'
-                                }`}
-                              >
-                                {alreadyInDay ? (
-                                  <>
-                                    <Check
-                                      className="h-3 w-3"
-                                      aria-hidden="true"
-                                    />
-                                    <span>In Lineup</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus
-                                      className="h-3 w-3"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Movie {activeSlotIdx + 1}</span>
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          );
-                        })
-                      )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleAssignMovie(movie)}
+                                  className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors whitespace-nowrap touch-manipulation ${
+                                    alreadyInDay
+                                      ? 'border border-emerald-800 bg-emerald-700 text-white'
+                                      : 'border border-blue-800 bg-blue-700 text-white hover:bg-blue-800'
+                                  }`}
+                                >
+                                  {alreadyInDay ? (
+                                    <>
+                                      <Check
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span>In Lineup</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Slot {activeSlotIdx + 1}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
+                  )}
+                </>
+              )}
+            </div>
+          </>
         </div>
 
         {/* Footer */}

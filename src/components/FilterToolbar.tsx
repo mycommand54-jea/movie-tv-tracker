@@ -6,8 +6,10 @@ import {
   EyeOff,
   FolderInput,
   LayoutGrid,
+  RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Table2,
   Trash2,
   X,
@@ -18,6 +20,7 @@ import {
   HOLIDAY_TAG_OPTIONS,
   MONTH_FILTER_OPTIONS,
   MPA_RATINGS,
+  RUNTIME_FILTER_OPTIONS,
   SERIES_GENRE_OPTIONS,
 } from '../config/tmdb';
 import type {
@@ -28,6 +31,7 @@ import type {
   Genre,
   HolidayCategoryId,
   MPARating,
+  RuntimeFilterId,
   SortDirection,
   SortField,
   ViewMode,
@@ -84,6 +88,11 @@ interface FilterToolbarProps {
   onToggleShowAlreadySaved?: () => void;
   batchSize?: BatchSize;
   onBatchSizeChange?: (size: BatchSize) => void;
+  showJustAddedStreamingToggle?: boolean;
+  onToggleJustAddedStreaming?: () => void;
+  isRefreshing?: boolean;
+  onRefreshCatalog?: () => void;
+  sortDirectionLabels?: { desc: string; asc: string };
   bulkActions?: BulkActionsProps;
 }
 
@@ -122,6 +131,11 @@ export function FilterToolbar({
   onToggleShowAlreadySaved,
   batchSize,
   onBatchSizeChange,
+  showJustAddedStreamingToggle = false,
+  onToggleJustAddedStreaming,
+  isRefreshing = false,
+  onRefreshCatalog,
+  sortDirectionLabels,
   bulkActions,
 }: FilterToolbarProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -230,7 +244,7 @@ export function FilterToolbar({
             </select>
           )}
 
-          {/* High-Low / Asc-Desc Toggle */}
+          {/* High-Low / Newest-Oldest Toggle */}
           {mode !== 'series' && (
             <button
               type="button"
@@ -238,15 +252,19 @@ export function FilterToolbar({
               onClick={onToggleSortDirection}
               aria-label={
                 sortDirection === 'desc'
-                  ? 'Descending (High to Low). Click for Ascending.'
-                  : 'Ascending (Low to High). Click for Descending.'
+                  ? 'Descending order. Click for Ascending.'
+                  : 'Ascending order. Click for Descending.'
               }
               title={
                 isCustomSort
                   ? 'Custom / Pinned order uses manual card sequence'
-                  : sortDirection === 'desc'
-                    ? 'High–Low (Descending)'
-                    : 'Low–High (Ascending)'
+                  : sortField === 'release_date'
+                    ? sortDirection === 'desc'
+                      ? (sortDirectionLabels?.desc ?? 'Newest First')
+                      : (sortDirectionLabels?.asc ?? 'Oldest First')
+                    : sortDirection === 'desc'
+                      ? 'High–Low (Descending)'
+                      : 'Low–High (Ascending)'
               }
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#08121E] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-[#01B4E4]/55 hover:text-white disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4]"
             >
@@ -256,7 +274,11 @@ export function FilterToolbar({
                     className="h-3.5 w-3.5 text-[#01B4E4]"
                     aria-hidden="true"
                   />
-                  <span>High–Low</span>
+                  <span>
+                    {sortField === 'release_date'
+                      ? (sortDirectionLabels?.desc ?? 'Newest First')
+                      : 'High–Low'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -264,7 +286,11 @@ export function FilterToolbar({
                     className="h-3.5 w-3.5 text-[#01B4E4]"
                     aria-hidden="true"
                   />
-                  <span>Low–High</span>
+                  <span>
+                    {sortField === 'release_date'
+                      ? (sortDirectionLabels?.asc ?? 'Oldest First')
+                      : 'Low–High'}
+                  </span>
                 </>
               )}
             </button>
@@ -285,6 +311,27 @@ export function FilterToolbar({
               <option value={60}>Load: 60</option>
               <option value={100}>Load: 100</option>
             </select>
+          )}
+
+          {/* One-Click Refresh / Check New Movies Button (next to Batch Size selector) */}
+          {mode !== 'folder' && onRefreshCatalog && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={onRefreshCatalog}
+              title="Clear cached discovery pages, recalculate today's date, and fetch the newest movies from TMDB"
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#01B4E4]/45 bg-[#08121E] px-3 text-xs font-semibold text-[#7CE3FF] transition-colors hover:border-[#01B4E4] hover:bg-[#01B4E4]/15 hover:text-white disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#01B4E4]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#01B4E4] ${
+                  isRefreshing ? 'animate-spin' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {isRefreshing ? 'Checking...' : 'Refresh / Check New Movies'}
+              </span>
+            </button>
           )}
 
           {/* Grid / Table View Toggle */}
@@ -377,6 +424,38 @@ export function FilterToolbar({
           ))}
         </select>
 
+        {/* Just Added to Streaming (Last 30 Days) Quick Toggle */}
+        {showJustAddedStreamingToggle && onToggleJustAddedStreaming && (
+          <button
+            type="button"
+            aria-pressed={Boolean(filters.justAddedStreaming)}
+            onClick={onToggleJustAddedStreaming}
+            title="Show movies released in the last 30 days on major US streaming services (or the selected streaming service)"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#21D07A] ${
+              filters.justAddedStreaming
+                ? 'border-[#21D07A]/75 bg-[#21D07A]/15 text-[#6EE7B7]'
+                : 'border-white/[0.1] bg-[#08121E] text-slate-200 hover:border-[#21D07A]/55 hover:text-white'
+            }`}
+          >
+            <Sparkles
+              className={`h-3.5 w-3.5 ${
+                filters.justAddedStreaming ? 'text-[#21D07A]' : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Just Added to Streaming</span>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
+                filters.justAddedStreaming
+                  ? 'bg-[#21D07A] text-[#05121D]'
+                  : 'bg-white/[0.08] text-slate-300'
+              }`}
+            >
+              30d
+            </span>
+          </button>
+        )}
+
         {/* All Genres (Discovery & Folder modes) */}
         {mode !== 'series' && (
           <select
@@ -465,6 +544,30 @@ export function FilterToolbar({
           {MPA_RATINGS.map((rating) => (
             <option key={rating} value={rating}>
               {rating}
+            </option>
+          ))}
+        </select>
+
+        {/* All Lengths (Runtime Filter) */}
+        <select
+          aria-label="Filter by movie length"
+          value={filters.runtimeFilter ?? ''}
+          onChange={(e) =>
+            onFilterChange(
+              'runtimeFilter',
+              e.target.value ? (e.target.value as RuntimeFilterId) : null
+            )
+          }
+          className={`h-9 rounded-lg border bg-[#08121E] px-2.5 text-xs font-medium focus:border-[#01B4E4] focus:outline-none ${
+            filters.runtimeFilter
+              ? 'border-[#01B4E4]/65 text-[#7CE3FF]'
+              : 'border-white/[0.1] text-slate-200'
+          }`}
+        >
+          <option value="">All Lengths</option>
+          {RUNTIME_FILTER_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
             </option>
           ))}
         </select>

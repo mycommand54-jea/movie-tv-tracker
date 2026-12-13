@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CURATED_US_PROVIDERS, FALLBACK_GENRES } from '../config/tmdb';
 import {
+  clearDiscoveryCaches,
   fetchCuratedUSProviders,
   fetchUSGenres,
   queryMovieCollections,
@@ -27,6 +28,8 @@ const INITIAL_FILTERS: FilterState = {
   year: null,
   month: null,
   holidayTag: null,
+  runtimeFilter: null,
+  justAddedStreaming: false,
 };
 
 const BATCH_SIZE_STORAGE_KEY = 'reeltrack_batch_size_v1';
@@ -57,16 +60,17 @@ export function useMovies({
   showAlreadySaved,
 }: UseMoviesOptions) {
   const [activeSection, setActiveSection] = useState<AppSectionId>('discover');
-  const [browseTab, setBrowseTab] = useState<BrowseTabId>('popular');
+  const [browseTab, setBrowseTab] = useState<BrowseTabId>('newest');
   const [holidayCategory, setHolidayCategory] =
     useState<HolidayCategoryId>('all');
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [filters, setFilters] = useState<FilterState>(INITIAL_FILTERS);
-  const [sortField, setSortField] = useState<SortField>('popularity');
+  const [sortField, setSortFieldState] = useState<SortField>('release_date');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [batchSize, setBatchSizeState] = useState<BatchSize>(loadStoredBatchSize);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const [genres, setGenres] = useState<Genre[]>(FALLBACK_GENRES);
   const [providers, setProviders] =
@@ -151,11 +155,13 @@ export function useMovies({
     async (
       startPage: number,
       append: boolean,
-      targetNewVisible: number
+      targetNewVisible: number,
+      forceFresh = false
     ) => {
       if (
         activeSection === 'folders' ||
         activeSection === 'calendar' ||
+        activeSection === 'calendar_stats' ||
         activeSection === 'kellys_shows'
       ) {
         isFetchingRef.current = false;
@@ -257,6 +263,7 @@ export function useMovies({
                   filters,
                   page: p,
                   pageSize: pageChunkSize,
+                  forceFresh,
                   providersCatalog: providersRef.current,
                   signal: controller.signal,
                 })
@@ -444,6 +451,29 @@ export function useMovies({
                 ? Math.max(1, lastCompletedPage)
                 : knownTotalPages;
 
+            // Maintain strict chronological order across merged multi-page waves on release-date sorts
+            if (
+              !debouncedQuery.trim() &&
+              sortField === 'release_date' &&
+              (activeSection === 'in_theaters' ||
+                activeSection === 'coming_soon' ||
+                Boolean(filters.justAddedStreaming))
+            ) {
+              if (sortDirection === 'asc') {
+                accumulated.sort((a, b) =>
+                  (a.usReleaseDate || '9999-99-99').localeCompare(
+                    b.usReleaseDate || '9999-99-99'
+                  )
+                );
+              } else {
+                accumulated.sort((a, b) =>
+                  (b.usReleaseDate || '0000-00-00').localeCompare(
+                    a.usReleaseDate || '0000-00-00'
+                  )
+                );
+              }
+            }
+
             moviesRef.current = accumulated;
             pageRef.current = lastCompletedPage;
             totalPagesRef.current = resolvedTotalPages;
@@ -526,6 +556,7 @@ export function useMovies({
       if (
         activeSection === 'folders' ||
         activeSection === 'calendar' ||
+        activeSection === 'calendar_stats' ||
         activeSection === 'kellys_shows' ||
         isFetchingRef.current
       ) {
@@ -566,6 +597,24 @@ export function useMovies({
 
   const handleSelectSection = useCallback((section: AppSectionId) => {
     setActiveSection(section);
+    if (section === 'discover') {
+      setBrowseTab('newest');
+      setSortFieldState('release_date');
+      setSortDirection('desc');
+    } else if (section === 'in_theaters') {
+      setSortFieldState('release_date');
+      setSortDirection('desc');
+    } else if (section === 'coming_soon') {
+      setSortFieldState('release_date');
+      setSortDirection('asc');
+    } else if (section === 'holidays') {
+      setSortFieldState('release_date');
+      setSortDirection('desc');
+    } else if (section === 'series') {
+      setFilters((prev) =>
+        prev.justAddedStreaming ? { ...prev, justAddedStreaming: false } : prev
+      );
+    }
     if (section !== 'folders' && section !== 'kellys_shows') {
       setSearchInput('');
       setDebouncedQuery('');
@@ -574,9 +623,31 @@ export function useMovies({
 
   const handleSelectBrowseTab = useCallback((tab: BrowseTabId) => {
     setBrowseTab(tab);
+    if (tab === 'newest') {
+      setSortFieldState('release_date');
+      setSortDirection('desc');
+    } else if (tab === 'popular') {
+      setSortFieldState('popularity');
+      setSortDirection('desc');
+    } else if (tab === 'top_rated') {
+      setSortFieldState('rating');
+      setSortDirection('desc');
+    }
     setSearchInput('');
     setDebouncedQuery('');
   }, []);
+
+  const setSortField = useCallback(
+    (field: SortField) => {
+      setSortFieldState(field);
+      if (activeSection === 'discover') {
+        if (field === 'release_date') setBrowseTab('newest');
+        else if (field === 'popularity') setBrowseTab('popular');
+        else if (field === 'rating') setBrowseTab('top_rated');
+      }
+    },
+    [activeSection]
+  );
 
   const handleSelectHolidayCategory = useCallback((cat: HolidayCategoryId) => {
     setHolidayCategory(cat);
@@ -586,13 +657,34 @@ export function useMovies({
 
   const setFilterValue = useCallback(
     <K extends keyof FilterState>(key: K, value: FilterState[K]) => {
-      setFilters((prev) => ({
-        ...prev,
-        [key]: value,
-      }));
+      setFilters((prev) => {
+        const next: FilterState = {
+          ...prev,
+          [key]: value,
+        };
+        if (key === 'justAddedStreaming' && value === true) {
+          next.year = null;
+          next.month = null;
+        }
+        return next;
+      });
     },
     []
   );
+
+  const toggleJustAddedStreaming = useCallback(() => {
+    setFilters((prev) => {
+      const nextActive = !prev.justAddedStreaming;
+      return {
+        ...prev,
+        justAddedStreaming: nextActive,
+        year: nextActive ? null : prev.year,
+        month: nextActive ? null : prev.month,
+      };
+    });
+    setSortFieldState('release_date');
+    setSortDirection('desc');
+  }, []);
 
   const toggleSortDirection = useCallback(() => {
     setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'));
@@ -614,6 +706,7 @@ export function useMovies({
       pageRef.current >= totalPagesRef.current ||
       activeSection === 'folders' ||
       activeSection === 'calendar' ||
+      activeSection === 'calendar_stats' ||
       activeSection === 'kellys_shows'
     ) {
       return;
@@ -624,6 +717,24 @@ export function useMovies({
   const retry = useCallback(() => {
     void loadBatch(1, false, batchSizeRef.current);
   }, [loadBatch]);
+
+  const refreshCatalog = useCallback(async () => {
+    if (
+      activeSection === 'folders' ||
+      activeSection === 'calendar' ||
+      activeSection === 'calendar_stats' ||
+      activeSection === 'kellys_shows'
+    ) {
+      return;
+    }
+    setIsRefreshing(true);
+    clearDiscoveryCaches();
+    try {
+      await loadBatch(1, false, batchSizeRef.current, true);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [activeSection, loadBatch]);
 
   const replaceCollection = useCallback((updated: MovieCollection) => {
     setCollections((prev) => {
@@ -639,6 +750,8 @@ export function useMovies({
     (filters.contentRating !== null ? 1 : 0) +
     (filters.year !== null ? 1 : 0) +
     (filters.month !== null ? 1 : 0) +
+    (filters.runtimeFilter ? 1 : 0) +
+    (filters.justAddedStreaming ? 1 : 0) +
     (activeSection === 'holidays' && holidayCategory !== 'all' ? 1 : 0);
 
   return {
@@ -660,6 +773,7 @@ export function useMovies({
     totalResults,
     isLoading,
     isLoadingMore,
+    isRefreshing,
     error,
     loadMoreError,
     activeFilterCount,
@@ -669,6 +783,7 @@ export function useMovies({
     setSortDirection,
     setBatchSize,
     toggleSortDirection,
+    toggleJustAddedStreaming,
     handleSelectSection,
     handleSelectBrowseTab,
     handleSelectHolidayCategory,
@@ -677,6 +792,7 @@ export function useMovies({
     clearSearch,
     loadMore,
     retry,
+    refreshCatalog,
     replaceCollection,
   };
 }

@@ -8,24 +8,43 @@ import type {
 } from '../types/movie';
 import {
   formatBearsGameLabel,
+  formatBearsMatchupLine,
+  formatBirthdayLabelForYear,
   formatShortCalendarDate,
+  getBearsBadgeSubline,
   MONTH_NAMES,
 } from '../utils/calendarDates';
 
 interface BirthdaysModalProps {
   isOpen: boolean;
+  previewYear?: number;
   birthdays: CalendarBirthday[];
   bearsGames: BearsGame[];
   bearsSyncStatus: SyncStatus;
   bearsLastSyncedAt: string | null;
   onClose: () => void;
-  onAddBirthday: (name: string, month: number, day: number) => void;
+  onAddBirthday: (
+    name: string,
+    month: number,
+    day: number,
+    startYear?: number
+  ) => void;
+  onUpdateBirthday: (
+    birthdayId: string,
+    updates: {
+      name: string;
+      month: number;
+      day: number;
+      startYear?: number;
+    }
+  ) => void;
   onDeleteBirthday: (birthdayId: string) => void;
   onAddBearsGame: (
     date: string,
     opponent: string,
     location: BearsGameLocation,
-    kickoffTime: string
+    kickoffTime: string,
+    score?: string
   ) => void;
   onUpdateBearsGame: (
     gameId: string,
@@ -34,6 +53,7 @@ interface BirthdaysModalProps {
       opponent: string;
       location: BearsGameLocation;
       kickoffTime: string;
+      score?: string;
     }
   ) => void;
   onDeleteBearsGame: (gameId: string) => void;
@@ -53,12 +73,14 @@ function getTodayDateInput(): string {
 
 export function BirthdaysModal({
   isOpen,
+  previewYear,
   birthdays,
   bearsGames,
   bearsSyncStatus,
   bearsLastSyncedAt,
   onClose,
   onAddBirthday,
+  onUpdateBirthday,
   onDeleteBirthday,
   onAddBearsGame,
   onUpdateBearsGame,
@@ -70,9 +92,13 @@ export function BirthdaysModal({
   );
 
   // Birthday form state
+  const [editingBirthdayId, setEditingBirthdayId] = useState<string | null>(
+    null
+  );
   const [name, setName] = useState('');
   const [month, setMonth] = useState<number>(new Date().getMonth() + 1);
   const [day, setDay] = useState<number>(new Date().getDate());
+  const [startYearInput, setStartYearInput] = useState('');
 
   // Chicago Bears Game form state
   const [editingGameId, setEditingGameId] = useState<string | null>(null);
@@ -80,6 +106,7 @@ export function BirthdaysModal({
   const [opponent, setOpponent] = useState('');
   const [location, setLocation] = useState<BearsGameLocation>('home');
   const [kickoffTime, setKickoffTime] = useState('12:00 PM');
+  const [gameScore, setGameScore] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -92,8 +119,24 @@ export function BirthdaysModal({
 
   if (!isOpen) return null;
 
+  const displayYear = previewYear ?? new Date().getFullYear();
   const maxDayForMonth = MAX_DAYS_BY_MONTH[month - 1] ?? 31;
   const clampedDay = Math.min(day, maxDayForMonth);
+
+  const parsedStartYear = (() => {
+    const trimmedYear = startYearInput.trim();
+    if (!trimmedYear) return undefined;
+    const num = Math.trunc(Number(trimmedYear));
+    return Number.isFinite(num) && num >= 1800 && num <= 2200 ? num : undefined;
+  })();
+
+  const liveBirthdayPreview =
+    name.trim() && typeof parsedStartYear === 'number'
+      ? formatBirthdayLabelForYear(
+          { name: name.trim(), startYear: parsedStartYear },
+          displayYear
+        )
+      : null;
 
   function handleMonthChange(nextMonth: number) {
     setMonth(nextMonth);
@@ -103,12 +146,38 @@ export function BirthdaysModal({
     }
   }
 
+  function resetBirthdayForm() {
+    setEditingBirthdayId(null);
+    setName('');
+    setStartYearInput('');
+  }
+
+  function handleStartEditBirthday(birthday: CalendarBirthday) {
+    setActiveTab('birthdays');
+    setEditingBirthdayId(birthday.id);
+    setName(birthday.name);
+    setMonth(birthday.month);
+    setDay(birthday.day);
+    setStartYearInput(
+      typeof birthday.startYear === 'number' ? String(birthday.startYear) : ''
+    );
+  }
+
   function handleBirthdaySubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    onAddBirthday(trimmed, month, clampedDay);
-    setName('');
+    if (editingBirthdayId) {
+      onUpdateBirthday(editingBirthdayId, {
+        name: trimmed,
+        month,
+        day: clampedDay,
+        startYear: parsedStartYear,
+      });
+    } else {
+      onAddBirthday(trimmed, month, clampedDay, parsedStartYear);
+    }
+    resetBirthdayForm();
   }
 
   function resetBearsForm() {
@@ -117,6 +186,7 @@ export function BirthdaysModal({
     setOpponent('');
     setLocation('home');
     setKickoffTime('12:00 PM');
+    setGameScore('');
   }
 
   function handleStartEditGame(game: BearsGame) {
@@ -126,6 +196,7 @@ export function BirthdaysModal({
     setOpponent(game.opponent);
     setLocation(game.location);
     setKickoffTime(game.kickoffTime);
+    setGameScore(game.score ?? '');
   }
 
   function handleBearsSubmit(e: React.FormEvent) {
@@ -134,6 +205,7 @@ export function BirthdaysModal({
     const trimmedDate = gameDate.trim();
     if (!trimmedOpp || !/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) return;
     const safeKickoff = kickoffTime.trim() || 'TBD';
+    const trimmedScore = gameScore.trim();
 
     if (editingGameId) {
       onUpdateBearsGame(editingGameId, {
@@ -141,9 +213,16 @@ export function BirthdaysModal({
         opponent: trimmedOpp,
         location,
         kickoffTime: safeKickoff,
+        score: trimmedScore,
       });
     } else {
-      onAddBearsGame(trimmedDate, trimmedOpp, location, safeKickoff);
+      onAddBearsGame(
+        trimmedDate,
+        trimmedOpp,
+        location,
+        safeKickoff,
+        trimmedScore
+      );
     }
     resetBearsForm();
   }
@@ -237,11 +316,26 @@ export function BirthdaysModal({
 
         {activeTab === 'birthdays' ? (
           <>
-            {/* Add Recurring Birthday Form */}
+            {/* Add / Edit Recurring Birthday Form */}
             <form
               onSubmit={handleBirthdaySubmit}
               className="border-b border-slate-500 bg-slate-100 px-5 py-4 space-y-3"
             >
+              {editingBirthdayId && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                    Edit Birthday or Event
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetBirthdayForm}
+                    className="text-xs font-bold text-slate-700 underline underline-offset-2 hover:text-black"
+                  >
+                    Cancel Edit
+                  </button>
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="birthday-name-input"
@@ -252,16 +346,16 @@ export function BirthdaysModal({
                 <input
                   id="birthday-name-input"
                   type="text"
-                  maxLength={48}
+                  maxLength={56}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Mom's Birthday, My Birthday, Anniversary"
+                  placeholder="e.g. Mom's Birthday, Jose's Birthday, Emmanuel Passed Away"
                   className="mt-1.5 h-10 w-full rounded-lg border border-slate-500 bg-white px-3 text-sm font-medium text-black placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_110px_auto]">
-                <div>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-[1fr_92px_118px_auto]">
+                <div className="col-span-2 sm:col-span-1">
                   <label
                     htmlFor="birthday-month-select"
                     className="block text-[11px] font-bold uppercase tracking-wider text-slate-800"
@@ -306,17 +400,58 @@ export function BirthdaysModal({
                   </select>
                 </div>
 
-                <div className="flex items-end">
+                <div>
+                  <label
+                    htmlFor="birthday-start-year-input"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-800"
+                  >
+                    Start Year
+                  </label>
+                  <input
+                    id="birthday-start-year-input"
+                    type="number"
+                    inputMode="numeric"
+                    min={1800}
+                    max={2200}
+                    value={startYearInput}
+                    onChange={(e) => setStartYearInput(e.target.value)}
+                    placeholder="Optional"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-500 bg-white px-2.5 font-mono text-sm font-bold tabular-nums text-black placeholder:font-sans placeholder:font-normal placeholder:text-slate-500 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20"
+                  />
+                </div>
+
+                <div className="col-span-2 sm:col-span-1 flex items-end">
                   <button
                     type="submit"
                     disabled={!name.trim()}
                     className="inline-flex h-10 w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-rose-800 bg-rose-700 px-4 text-xs sm:text-sm font-bold text-white transition-colors hover:bg-rose-800 disabled:opacity-40 whitespace-nowrap shrink-0 touch-manipulation"
                   >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    <span>Add Event</span>
+                    {editingBirthdayId ? (
+                      <>
+                        <Check className="h-4 w-4" aria-hidden="true" />
+                        <span>Save</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        <span>Add Event</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
+
+              {liveBirthdayPreview ? (
+                <p className="text-xs font-semibold text-rose-900">
+                  {displayYear} badge preview:{' '}
+                  <span className="font-bold">{liveBirthdayPreview}</span>
+                </p>
+              ) : (
+                <p className="text-[11px] font-medium text-slate-600">
+                  Add a Start Year (optional) to automatically calculate ages or
+                  years passed on every calendar year.
+                </p>
+              )}
             </form>
 
             {/* Saved Birthdays List */}
@@ -337,42 +472,79 @@ export function BirthdaysModal({
                 </div>
               ) : (
                 <ul className="divide-y divide-slate-400 rounded-xl border border-slate-500 bg-white">
-                  {birthdays.map((b) => (
-                    <li
-                      key={b.id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-100 transition-colors"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rose-800 bg-rose-700 text-white">
-                          <Cake className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-black">
-                            {b.name}
-                          </p>
-                          <p className="text-xs font-medium text-slate-700">
-                            <span className="font-mono font-bold tabular-nums text-rose-800">
-                              {MONTH_NAMES[b.month - 1]} {b.day}
-                            </span>{' '}
-                            · Repeats every year
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          onDeleteBirthday(b.id);
-                        }}
-                        aria-label={`Delete ${b.name}`}
-                        title={`Delete ${b.name}`}
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-500 bg-white text-slate-800 transition-colors hover:border-rose-800 hover:bg-rose-700 hover:text-white touch-manipulation"
+                  {birthdays.map((b) => {
+                    const formattedForYear = formatBirthdayLabelForYear(
+                      b,
+                      displayYear
+                    );
+                    const hasDynamicLabel =
+                      typeof b.startYear === 'number' &&
+                      formattedForYear !== b.name;
+                    const isEditing = editingBirthdayId === b.id;
+
+                    return (
+                      <li
+                        key={b.id}
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors ${
+                          isEditing ? 'bg-rose-50' : 'hover:bg-slate-100'
+                        }`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rose-800 bg-rose-700 text-white">
+                            <Cake className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-black">
+                              {hasDynamicLabel ? formattedForYear : b.name}
+                            </p>
+                            <p className="text-xs font-medium text-slate-700">
+                              <span className="font-mono font-bold tabular-nums text-rose-800">
+                                {MONTH_NAMES[b.month - 1]} {b.day}
+                                {typeof b.startYear === 'number'
+                                  ? `, ${b.startYear}`
+                                  : ''}
+                              </span>{' '}
+                              ·{' '}
+                              {typeof b.startYear === 'number'
+                                ? `Auto-calculates every year (${displayYear})`
+                                : 'Repeats every year'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              handleStartEditBirthday(b);
+                            }}
+                            aria-label={`Edit ${b.name}`}
+                            title={`Edit ${b.name}`}
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-500 bg-white text-slate-800 transition-colors hover:border-blue-800 hover:bg-blue-700 hover:text-white touch-manipulation"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              if (editingBirthdayId === b.id) {
+                                resetBirthdayForm();
+                              }
+                              onDeleteBirthday(b.id);
+                            }}
+                            aria-label={`Delete ${b.name}`}
+                            title={`Delete ${b.name}`}
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-500 bg-white text-slate-800 transition-colors hover:border-rose-800 hover:bg-rose-700 hover:text-white touch-manipulation"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -534,25 +706,45 @@ export function BirthdaysModal({
                 </div>
               </div>
 
-              {/* Kickoff quick presets */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-slate-700">
-                  Quick times:
-                </span>
-                {KICKOFF_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setKickoffTime(preset)}
-                    className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors touch-manipulation ${
-                      kickoffTime.trim() === preset
-                        ? 'border-[#C83803] bg-[#0B162A] text-white'
-                        : 'border-slate-500 bg-white text-black hover:bg-slate-200'
-                    }`}
+              {/* Optional Score Field + Kickoff Quick Presets */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_auto] sm:items-end">
+                <div>
+                  <label
+                    htmlFor="bears-score-input"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-800"
                   >
-                    {preset}
-                  </button>
-                ))}
+                    Score (Optional)
+                  </label>
+                  <input
+                    id="bears-score-input"
+                    type="text"
+                    maxLength={24}
+                    value={gameScore}
+                    onChange={(e) => setGameScore(e.target.value)}
+                    placeholder="e.g. W 27-9, L 3-9, or LIVE 14-10 (leave blank for upcoming)"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-500 bg-white px-3 font-mono text-xs font-bold text-black placeholder:font-sans placeholder:font-normal placeholder:text-slate-500 focus:border-[#0B162A] focus:outline-none focus:ring-2 focus:ring-[#C83803]/25"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                  <span className="text-[11px] font-bold text-slate-700">
+                    Times:
+                  </span>
+                  {KICKOFF_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setKickoffTime(preset)}
+                      className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold transition-colors touch-manipulation ${
+                        kickoffTime.trim() === preset
+                          ? 'border-[#C83803] bg-[#0B162A] text-white'
+                          : 'border-slate-500 bg-white text-black hover:bg-slate-200'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
               </div>
             </form>
 
@@ -575,6 +767,25 @@ export function BirthdaysModal({
                 <ul className="divide-y divide-slate-400 rounded-xl border border-slate-500 bg-white">
                   {bearsGames.map((game) => {
                     const isEditing = editingGameId === game.id;
+                    const subline = getBearsBadgeSubline(game);
+                    const sublineBadgeClass =
+                      subline.tone === 'win'
+                        ? 'bg-emerald-700 text-white'
+                        : subline.tone === 'loss'
+                          ? 'bg-rose-700 text-white'
+                          : subline.tone === 'live'
+                            ? 'bg-amber-400 text-black animate-pulse'
+                            : 'bg-[#0B162A] text-[#FF8C42]';
+                    const sourceLabel =
+                      game.source === 'custom'
+                        ? 'Custom'
+                        : game.seasonType === 'pre'
+                          ? 'Preseason'
+                          : game.seasonType === 'post'
+                            ? 'Playoffs'
+                            : game.source === 'espn'
+                              ? 'ESPN Live'
+                              : 'Regular Season';
                     return (
                       <li
                         key={game.id}
@@ -587,10 +798,17 @@ export function BirthdaysModal({
                             <span aria-hidden="true">🏈</span>
                           </span>
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-bold text-black">
-                              {formatBearsGameLabel(game)}
-                            </p>
-                            <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-700">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate text-sm font-bold text-black">
+                                {formatBearsMatchupLine(game)}
+                              </p>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold tabular-nums ${sublineBadgeClass}`}
+                              >
+                                {subline.text}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-700">
                               <span className="font-mono font-bold tabular-nums text-[#0B162A]">
                                 {formatShortCalendarDate(game.date)}
                               </span>
@@ -600,13 +818,7 @@ export function BirthdaysModal({
                               </span>
                               <span>·</span>
                               <span className="font-semibold text-slate-800">
-                                {game.source === 'custom'
-                                  ? 'Custom'
-                                  : game.source === 'espn'
-                                    ? game.seasonType === 'post'
-                                      ? 'ESPN Playoffs'
-                                      : 'ESPN Live'
-                                    : 'Built-in'}
+                                {sourceLabel}
                               </span>
                             </p>
                           </div>

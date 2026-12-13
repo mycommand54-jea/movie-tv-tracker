@@ -6,6 +6,7 @@ import type {
   HolidayCategoryDefinition,
   MPARating,
   NavSectionDefinition,
+  RuntimeFilterId,
 } from '../types/movie';
 
 export const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
@@ -197,9 +198,22 @@ export const NAV_SECTIONS: NavSectionDefinition[] = [
     title: 'Movie Marathon Calendar',
     subtitle: 'Schedule 3-movie marathons for Fridays, the 15th, US Holidays, and Birthdays',
   },
+  {
+    id: 'calendar_stats',
+    label: 'Calendar Stats',
+    shortLabel: 'Stats',
+    title: 'Calendar Watch Stats',
+    subtitle: 'Weekly, monthly, and yearly watch-time breakdowns across Movies, TV Shows, and Chicago Bears games',
+  },
 ];
 
 export const BROWSE_TABS: BrowseTabDefinition[] = [
+  {
+    id: 'newest',
+    label: 'Newest US Releases',
+    shortLabel: 'Newest',
+    subtitle: 'Latest United States theatrical and streaming releases sorted newest first',
+  },
   {
     id: 'popular',
     label: 'Popular in US',
@@ -271,6 +285,59 @@ export const MONTH_FILTER_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '11', label: 'November (11)' },
   { value: '12', label: 'December (12)' },
 ];
+
+export interface RuntimeFilterOption {
+  value: RuntimeFilterId;
+  label: string;
+  gte?: number;
+  lte?: number;
+}
+
+export const RUNTIME_FILTER_OPTIONS: RuntimeFilterOption[] = [
+  {
+    value: 'under_90',
+    label: 'Under 90 mins (≤ 1h 30m)',
+    lte: 90,
+  },
+  {
+    value: 'under_120',
+    label: 'Under 2 Hours (≤ 2h 0m)',
+    lte: 120,
+  },
+  {
+    value: '120_to_150',
+    label: '2 to 2.5 Hours (2h – 2h 30m)',
+    gte: 120,
+    lte: 150,
+  },
+  {
+    value: 'over_150',
+    label: 'Over 2.5 Hours (> 2h 30m)',
+    gte: 151,
+  },
+];
+
+export function matchesRuntimeFilter(
+  runtime: number | null | undefined,
+  filter: RuntimeFilterId | null | undefined
+): boolean {
+  if (!filter) return true;
+  if (typeof runtime !== 'number' || !Number.isFinite(runtime) || runtime <= 0) {
+    return false;
+  }
+  switch (filter) {
+    case 'under_90':
+      return runtime <= 90;
+    case 'under_120':
+      return runtime <= 120;
+    case '120_to_150':
+      return runtime >= 120 && runtime <= 150;
+    case 'over_150':
+      return runtime > 150;
+    default:
+      return true;
+  }
+}
 
 export const FOLDER_ACCENTS: Array<{
   id: FolderAccent;
@@ -374,6 +441,12 @@ export const CURATED_US_PROVIDERS: CuratedStreamingProvider[] = [
     logoPath: '/2E03IAZsX4ZaUqM7tXlctEPMGWS.jpg',
   },
 ];
+
+// Netflix (8), Prime Video (9), Disney+ (337), Hulu (15), Max (1899), Peacock (386), Paramount+ (531), Apple TV+ (350)
+export const MAJOR_US_STREAMING_PROVIDER_IDS = '8|9|337|15|1899|386|531|350';
+
+// Netflix (8, 1796) and Amazon Prime Video (9, 119, 2100) English-audio exception set
+export const NETFLIX_PRIME_PROVIDER_IDS = new Set<number>([8, 1796, 9, 119, 2100]);
 
 export const FALLBACK_GENRES: Genre[] = [
   { id: 28, name: 'Action' },

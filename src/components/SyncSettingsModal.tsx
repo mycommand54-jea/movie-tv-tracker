@@ -149,8 +149,8 @@ export function SyncSettingsModal({
               Google Sheets Two-Way Sync
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Changes auto-save locally and sync to your Google Sheet after 1
-              second.
+              Movie and TV Tracker changes auto-save locally and sync to your
+              Google Sheet after 1 second.
             </p>
           </div>
 
